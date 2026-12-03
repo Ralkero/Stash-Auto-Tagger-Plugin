@@ -84,25 +84,65 @@
     }
   }
 
+  function descriptorCategory(field) {
+    return field === FIELD_ACTS ? "Sex Acts & Positions" : "Endings";
+  }
+
+  function selectionKey(selection) {
+    return String(selection && selection.field || "") + "\u0000" + String(selection && selection.name || "").trim().toLowerCase();
+  }
+
+  function normalizeSelections(selections) {
+    var seen = Object.create(null);
+    return (selections || []).map(function (selection) {
+      if (!selection || (selection.field !== FIELD_ACTS && selection.field !== FIELD_ENDINGS) || !String(selection.name || "").trim()) return null;
+      return {
+        field: selection.field,
+        name: String(selection.name).trim(),
+        count: Number(selection.count) || 0,
+        category: selection.category || descriptorCategory(selection.field)
+      };
+    }).filter(function (selection) {
+      if (!selection) return false;
+      var key = selectionKey(selection);
+      if (seen[key]) return false;
+      seen[key] = true;
+      return true;
+    });
+  }
+
+  function selectionsFromQuery(search) {
+    var params = new URLSearchParams(search || "");
+    var fields = params.getAll("field");
+    var names = params.getAll("value");
+    var selections = [];
+    for (var index = 0; index < Math.min(fields.length, names.length); index += 1) {
+      selections.push({ field: fields[index], name: names[index] });
+    }
+    return normalizeSelections(selections);
+  }
+
+  function selectionsFromLocation() {
+    return selectionsFromQuery(window.location && window.location.search || "");
+  }
+
   function selectionFromLocation() {
-    var params = new URLSearchParams(window.location.search || "");
-    var field = params.get("field");
-    var name = params.get("value");
-    if ((field !== FIELD_ACTS && field !== FIELD_ENDINGS) || !name) return null;
-    return {
-      field: field,
-      name: name,
-      count: 0,
-      category: field === FIELD_ACTS ? "Sex Acts & Positions" : "Endings"
-    };
+    return selectionsFromLocation()[0] || null;
+  }
+
+  function selectionsPath(selections) {
+    var normalized = normalizeSelections(selections);
+    if (!normalized.length) return ROUTE;
+    var params = new URLSearchParams();
+    normalized.forEach(function (selection) {
+      params.append("field", selection.field);
+      params.append("value", selection.name);
+    });
+    return ROUTE + "?" + params.toString();
   }
 
   function selectionPath(selection) {
-    if (!selection) return ROUTE;
-    var params = new URLSearchParams();
-    params.set("field", selection.field);
-    params.set("value", selection.name);
-    return ROUTE + "?" + params.toString();
+    return selectionsPath(selection ? [selection] : []);
   }
 
   function loadDescriptorIndex(onProgress) {
@@ -136,19 +176,29 @@
   }
 
   function matchingSceneFilter(field, value) {
+    return matchingSceneFilters([{ field: field, name: value }]);
+  }
+
+  function matchingSceneFilters(selections) {
     return {
-      custom_fields: [{ field: String(field), value: [String(value)], modifier: "INCLUDES" }]
+      custom_fields: normalizeSelections(selections).map(function (selection) {
+        return { field: selection.field, value: [selection.name], modifier: "INCLUDES" };
+      })
     };
   }
 
-  function loadMatchingScenes(field, value, page, perPage) {
+  function loadMatchingScenesForSelections(selections, page, perPage) {
     var query = "query DescriptorFilteredScenes($sceneFilter: SceneFilterType, $filter: FindFilterType) { findScenes(scene_filter: $sceneFilter, filter: $filter) { count scenes { id title date details rating100 o_counter organized interactive_speed resume_time files { id path basename size width height duration fingerprints { type value } } paths { screenshot preview vtt interactive_heatmap } studio { id name image_path } groups { group { id name front_image_path } scene_index } tags { id name } performers { id name image_path favorite } scene_markers { id title seconds primary_tag { id name } } galleries { id title } custom_fields } } }";
-    var sceneFilter = matchingSceneFilter(field, value);
+    var sceneFilter = matchingSceneFilters(selections);
     var filter = { page: page, per_page: perPage, sort: "title", direction: "ASC" };
     return gql(query, { sceneFilter: sceneFilter, filter: filter }).then(function (data) {
       var result = data && data.findScenes || { count: 0, scenes: [] };
       return { count: result.count || 0, scenes: (result.scenes || []).map(normalizeScene) };
     });
+  }
+
+  function loadMatchingScenes(field, value, page, perPage) {
+    return loadMatchingScenesForSelections([{ field: field, name: value }], page, perPage);
   }
 
   function registerDescriptorPage() {
@@ -233,15 +283,29 @@
         ),
         visible.length ? h("div", { className: "sat-descriptor-browser-values" },
           visible.map(function (item) {
-            return h("button", {
+            var descriptor = { field: props.field, name: item.name, count: item.count, category: props.title };
+            var isSelected = props.selections.some(function (selection) { return selectionKey(selection) === selectionKey(descriptor); });
+            return h("div", {
               key: props.field + ":" + item.name,
-              type: "button",
-              className: "sat-descriptor-browser-value" + (props.selected && props.selected.field === props.field && props.selected.name === item.name ? " is-selected" : ""),
-              title: "Show scenes tagged " + item.name,
-              onClick: function () { props.onSelect({ field: props.field, name: item.name, count: item.count, category: props.title }); }
+              className: "sat-descriptor-browser-value" + (isSelected ? " is-selected" : "")
             },
-              h("span", null, item.name),
-              h("small", null, String(item.count))
+              h("button", {
+                type: "button",
+                className: "sat-descriptor-browser-value-main",
+                title: "Search for only " + item.name,
+                onClick: function () { props.onSelect(descriptor); }
+              },
+                h("span", null, item.name),
+                h("small", null, String(item.count))
+              ),
+              h("button", {
+                type: "button",
+                className: "sat-descriptor-browser-value-add",
+                disabled: isSelected,
+                title: isSelected ? item.name + " is already in this search" : "Add " + item.name + " to the current search",
+                "aria-label": isSelected ? item.name + " is already selected" : "Add " + item.name + " to the current descriptor search",
+                onClick: function () { props.onAdd(descriptor); }
+              }, isSelected ? "✓" : "+")
             );
           })
         ) : h("div", { className: "sat-descriptor-browser-empty" }, "No matching values")
@@ -261,9 +325,9 @@
       var searchState = React.useState("");
       var search = searchState[0];
       var setSearch = searchState[1];
-      var selectedState = React.useState(selectionFromLocation);
-      var selected = selectedState[0];
-      var setSelected = selectedState[1];
+      var selectionsState = React.useState(selectionsFromLocation);
+      var selections = selectionsState[0];
+      var setSelections = selectionsState[1];
       var pageState = React.useState(1);
       var page = pageState[0];
       var setPage = pageState[1];
@@ -282,6 +346,7 @@
       var sceneCardErrorState = React.useState("");
       var sceneCardError = sceneCardErrorState[0];
       var setSceneCardError = sceneCardErrorState[1];
+      var selectionSignature = selections.map(selectionKey).join("\u0001");
 
       React.useEffect(function () {
         var cancelled = false;
@@ -299,7 +364,8 @@
 
       React.useEffect(function () {
         function locationChanged() {
-          setSelected(selectionFromLocation());
+          setSelections(selectionsFromLocation());
+          setResult(null);
           setPage(1);
         }
         window.addEventListener("popstate", locationChanged);
@@ -317,14 +383,15 @@
       }, []);
 
       React.useEffect(function () {
-        if (!selected) {
+        if (!selections.length) {
           setResult(null);
           return undefined;
         }
         var cancelled = false;
+        setResult(null);
         setResultLoading(true);
         setResultError("");
-        loadMatchingScenes(selected.field, selected.name, page, perPage).then(function (nextResult) {
+        loadMatchingScenesForSelections(selections, page, perPage).then(function (nextResult) {
           if (!cancelled) setResult(nextResult);
         }).catch(function (reason) {
           if (!cancelled) setResultError(String(reason && reason.message || reason));
@@ -332,17 +399,29 @@
           if (!cancelled) setResultLoading(false);
         });
         return function () { cancelled = true; };
-      }, [selected && selected.field, selected && selected.name, page]);
+      }, [selectionSignature, page]);
 
       function selectDescriptor(next) {
-        window.history.pushState({}, "", selectionPath(next));
-        setSelected(next);
+        var nextSelections = normalizeSelections([next]);
+        window.history.pushState({}, "", selectionsPath(nextSelections));
+        setSelections(nextSelections);
+        setResult(null);
+        setPage(1);
+      }
+
+      function addDescriptor(next) {
+        var nextSelections = normalizeSelections(selections.concat([next]));
+        if (nextSelections.length === selections.length) return;
+        window.history.pushState({}, "", selectionsPath(nextSelections));
+        setSelections(nextSelections);
+        setResult(null);
         setPage(1);
       }
 
       function clearSelection() {
         window.history.pushState({}, "", ROUTE);
-        setSelected(null);
+        setSelections([]);
+        setResult(null);
         setPage(1);
       }
 
@@ -356,11 +435,11 @@
         );
       }
 
-      return h("main", { className: "sat-descriptor-browser" },
+      return h("main", { className: "sat-descriptor-browser", "data-stash-vocabulary-preserve": "true" },
         h("header", { className: "sat-descriptor-browser-header" },
           h("div", null,
             h("h1", null, "Scene Descriptors"),
-            h("p", null, "Choose a descriptor to browse its scenes without leaving this page.")
+            h("p", null, "Click a descriptor to search only it, or use the + button to combine descriptors.")
           ),
           index && h("div", { className: "sat-descriptor-browser-summary" },
             h("strong", null, String(index.taggedScenes)),
@@ -379,38 +458,41 @@
                 autoFocus: true,
                 onChange: function (event) { setSearch(event.target.value); }
               }),
-              search && h("button", { type: "button", onClick: function () { setSearch(""); } }, "Clear")
+              search && h("button", { type: "button", onClick: function () { setSearch(""); } }, "Clear search")
             ),
             h("div", { className: "sat-descriptor-browser-groups" },
-              h(DescriptorGroup, { title: "Sex Acts & Positions", field: FIELD_ACTS, items: index.acts, search: search, selected: selected, onSelect: selectDescriptor }),
-              h(DescriptorGroup, { title: "Endings", field: FIELD_ENDINGS, items: index.endings, search: search, selected: selected, onSelect: selectDescriptor })
+              h(DescriptorGroup, { title: "Sex Acts & Positions", field: FIELD_ACTS, items: index.acts, search: search, selections: selections, onSelect: selectDescriptor, onAdd: addDescriptor }),
+              h(DescriptorGroup, { title: "Endings", field: FIELD_ENDINGS, items: index.endings, search: search, selections: selections, onSelect: selectDescriptor, onAdd: addDescriptor })
             )
           ),
           h("section", { className: "sat-descriptor-browser-results" },
-            !selected && h("div", { className: "sat-descriptor-browser-results-empty" },
+            !selections.length && h("div", { className: "sat-descriptor-browser-results-empty" },
               h("h2", null, "Select a descriptor"),
-              h("p", null, "Matching scenes will appear here with their normal Stash cards and hover previews.")
+              h("p", null, "Matching scenes will appear here. Use + on another descriptor to require both values.")
             ),
-            selected && h("div", { className: "sat-descriptor-browser-results-heading" },
+            selections.length > 0 && h("div", { className: "sat-descriptor-browser-results-heading" },
               h("div", null,
-                h("small", null, selected.category),
-                h("h2", null, selected.name),
-                h("span", null, (result ? result.count : selected.count) + ((result ? result.count : selected.count) === 1 ? " scene" : " scenes"))
+                h("small", null, selections.length === 1 ? selections[0].category : "Matching every selected descriptor"),
+                h("h2", null, selections.length === 1 ? selections[0].name : selections.length + " descriptors"),
+                h("div", { className: "sat-descriptor-browser-selected-values" }, selections.map(function (selection) {
+                  return h("span", { key: selectionKey(selection), title: selection.category }, selection.name);
+                })),
+                h("span", null, result ? result.count + (result.count === 1 ? " scene" : " scenes") : "Loading scenes...")
               ),
-              h("button", { type: "button", onClick: clearSelection }, "Clear selection")
+              h("button", { type: "button", title: "Clear all selected descriptors", onClick: clearSelection }, "Clear")
             ),
-            selected && h(Pagination),
+            selections.length > 0 && h(Pagination),
             resultError && h("div", { className: "sat-descriptor-browser-error" }, resultError),
-            selected && resultLoading && h("div", { className: "sat-descriptor-browser-loading" }, "Loading matching scenes..."),
-            selected && !resultLoading && result && !result.scenes.length && h("div", { className: "sat-descriptor-browser-results-empty" }, "No matching scenes found."),
-            selected && !resultLoading && result && result.scenes.length && h("div", { className: "sat-descriptor-browser-scene-grid" },
+            selections.length > 0 && resultLoading && h("div", { className: "sat-descriptor-browser-loading" }, "Loading matching scenes..."),
+            selections.length > 0 && !resultLoading && result && !result.scenes.length && h("div", { className: "sat-descriptor-browser-results-empty" }, "No scenes contain every selected descriptor."),
+            selections.length > 0 && !resultLoading && result && result.scenes.length && h("div", { className: "sat-descriptor-browser-scene-grid" },
               result.scenes.map(function (scene, indexInPage) {
                 return SceneCard
                   ? h(SceneCard, { key: scene.id, scene: scene, index: ((page - 1) * perPage) + indexInPage, selecting: false, selected: false, zoomIndex: 1 })
                   : h(FallbackSceneCard, { key: scene.id, scene: scene });
               })
             ),
-            selected && h(Pagination)
+            selections.length > 0 && h(Pagination)
           )
         )
       );
@@ -496,8 +578,12 @@
     readList: readList,
     aggregateScenes: aggregateScenes,
     matchingSceneFilter: matchingSceneFilter,
+    matchingSceneFilters: matchingSceneFilters,
     selectionPath: selectionPath,
+    selectionsPath: selectionsPath,
+    selectionsFromQuery: selectionsFromQuery,
     loadMatchingScenes: loadMatchingScenes,
+    loadMatchingScenesForSelections: loadMatchingScenesForSelections,
     refreshNavigation: ensureNavigationEntry
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();

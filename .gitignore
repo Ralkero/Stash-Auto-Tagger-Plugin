@@ -24,3 +24,8 @@ node_modules/
 scene-auto-tagger.backup-*/
 scene-auto-tagger.pre-*/
 plugin-backups/
+
+# Private reviewed identity bindings and local reports are never published
+identity-local-review.json
+PLUGIN_AUDIT_REPORT.md
+samples/

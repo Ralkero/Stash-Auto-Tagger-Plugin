@@ -2,7 +2,7 @@
   "use strict";
 
   var ROOT_CLASS = "sat-descriptor-review";
-  var LAUNCH_CLASS = "sat-descriptor-launch";
+  var UI_VERSION = "0.9.29";
   var STORAGE_KEY = "scene-auto-tagger:descriptor-review:v1";
   var VOCABULARY_STORAGE_KEY = "scene-auto-tagger:descriptor-vocabulary:v1";
   var SEEK_STEP_STORAGE_KEY = "scene-auto-tagger:descriptor-seek-step:v1";
@@ -36,8 +36,28 @@
     { id: "review_skip", category: "Review", label: "Skip Scene", defaultBinding: "Alt+N" },
     { id: "review_save", category: "Review", label: "Save & Next", defaultBinding: "Ctrl+Enter" },
     { id: "review_not_applicable", category: "Review", label: "Not Applicable", defaultBinding: "Ctrl+Shift+N" },
-    { id: "review_undo", category: "Review", label: "Undo Last Save", defaultBinding: "Ctrl+Z" }
+    { id: "review_undo", category: "Review", label: "Undo Last Save", defaultBinding: "Alt+U" }
   ];
+  // Former default for review_undo. Ctrl+Z is the browser's text undo, so it is
+  // migrated away from stored bindings and never honoured inside text fields.
+  var LEGACY_UNDO_BINDING = "Ctrl+Z";
+  var TYPING_SAFE_ACTIONS = {
+    review_previous: true,
+    review_skip: true,
+    review_save: true,
+    review_not_applicable: true,
+    seek_step_increase: true,
+    seek_step_decrease: true
+  };
+
+  function isEditableTarget(target) {
+    return Boolean(target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable));
+  }
+
+  function allowedWhileTyping(actionId, event) {
+    if (!actionId || !TYPING_SAFE_ACTIONS[actionId]) return false;
+    return Boolean(event && (event.ctrlKey || event.altKey || event.metaKey));
+  }
   var baseURL = (document.querySelector("base") && document.querySelector("base").getAttribute("href")) || "/";
 
   var ACT_ALIASES = {
@@ -135,6 +155,68 @@
       seen[key] = true;
       return true;
     });
+  }
+
+  function descriptorTokens(value) {
+    return uniq(normalize(value).split(/\s+/));
+  }
+
+  function sharedDescriptorTokenCount(left, right) {
+    var rightTokens = {};
+    descriptorTokens(right).forEach(function (token) { rightTokens[token] = true; });
+    return descriptorTokens(left).filter(function (token) { return rightTokens[token]; }).length;
+  }
+
+  function descriptorSimilarity(left, right) {
+    var leftName = normalize(left);
+    var rightName = normalize(right);
+    var score = sharedDescriptorTokenCount(left, right) * 10;
+    if (leftName && rightName && (leftName.indexOf(rightName) !== -1 || rightName.indexOf(leftName) !== -1)) score += 6;
+    return score;
+  }
+
+  function descriptorContextScore(value, context) {
+    var name = normalize(value);
+    var normalizedContext = normalize(context);
+    var score = sharedDescriptorTokenCount(value, context) * 20;
+    if (name && name === normalizedContext) score += 30;
+    else if (name && normalizedContext && normalizedContext.indexOf(name) !== -1) score += 8;
+    return score;
+  }
+
+  function sortDescriptorValues(values, mode, context) {
+    var alphabetical = uniq(values).sort(function (a, b) {
+      return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+    });
+    if (mode === "alphabetical") return alphabetical;
+    if (mode === "reverse_alphabetical") return alphabetical.reverse();
+    if (alphabetical.length < 2) return alphabetical;
+
+    var remaining = alphabetical.slice();
+    var firstIndex = 0;
+    var firstScore = descriptorContextScore(remaining[0], context);
+    remaining.forEach(function (value, index) {
+      var score = descriptorContextScore(value, context);
+      if (score > firstScore) {
+        firstIndex = index;
+        firstScore = score;
+      }
+    });
+    var ordered = [remaining.splice(firstIndex, 1)[0]];
+    while (remaining.length) {
+      var previous = ordered[ordered.length - 1];
+      var bestIndex = 0;
+      var bestScore = descriptorSimilarity(previous, remaining[0]);
+      remaining.forEach(function (value, index) {
+        var score = descriptorSimilarity(previous, value);
+        if (score > bestScore) {
+          bestIndex = index;
+          bestScore = score;
+        }
+      });
+      ordered.push(remaining.splice(bestIndex, 1)[0]);
+    }
+    return ordered;
   }
 
   function canonicalValues(aliases) {
@@ -243,6 +325,13 @@
           bindings[action.id] = stored[action.id];
         }
       });
+      if (bindings.review_undo === LEGACY_UNDO_BINDING) {
+        var replacement = keybindAction("review_undo").defaultBinding;
+        var taken = KEYBIND_ACTIONS.some(function (action) {
+          return action.id !== "review_undo" && bindings[action.id] === replacement;
+        });
+        bindings.review_undo = taken ? "" : replacement;
+      }
     } catch (ignore) {}
     return bindings;
   }
@@ -284,6 +373,20 @@
     return matched ? matched.id : "";
   }
 
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    var node = target;
+    if (typeof target.closest === "function") {
+      node = target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"], [role="combobox"]') || target;
+    }
+    var tagName = String(node.tagName || "").toUpperCase();
+    var role = typeof node.getAttribute === "function" ? String(node.getAttribute("role") || "").toLowerCase() : "";
+    if (node.isContentEditable || role === "textbox" || role === "combobox") return true;
+    if (tagName === "TEXTAREA" || tagName === "SELECT") return true;
+    if (tagName !== "INPUT") return false;
+    return !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(String(node.type || "text"));
+  }
+
   function keybindAction(actionId) {
     return KEYBIND_ACTIONS.find(function (action) { return action.id === actionId; }) || null;
   }
@@ -299,6 +402,20 @@
     });
     next[actionId] = String(binding || "");
     return { keybinds: next, displacedActionId: displacedActionId };
+  }
+
+  function previousNavigationState(scenes, index, previousScenes) {
+    var queue = (scenes || []).slice();
+    var history = (previousScenes || []).slice();
+    if (index > 0) return { scenes: queue, index: index - 1, previousScenes: history, reopened: false };
+    if (!history.length) return { scenes: queue, index: Math.max(0, index || 0), previousScenes: history, reopened: false };
+    var previous = history.pop();
+    var existingIndex = queue.findIndex(function (scene) { return String(scene.id) === String(previous.id); });
+    if (existingIndex < 0) {
+      existingIndex = Math.max(0, Math.min(index || 0, queue.length));
+      queue.splice(existingIndex, 0, previous);
+    }
+    return { scenes: queue, index: existingIndex, previousScenes: history, reopened: true };
   }
 
   function loadDescriptorVocabulary() {
@@ -329,8 +446,93 @@
     return { acts: uniq(acts), endings: uniq(endings) };
   }
 
+  function isProcessedScene(scene) {
+    var status = String(scene && scene.custom_fields && scene.custom_fields[FIELD_STATUS] || "");
+    return status === "reviewed" || status === "not_applicable";
+  }
+
+  function processedSceneHistory(scenes) {
+    return (scenes || []).filter(isProcessedScene).slice().sort(function (a, b) {
+      var updatedA = Date.parse(String(a.updated_at || "")) || 0;
+      var updatedB = Date.parse(String(b.updated_at || "")) || 0;
+      if (updatedA !== updatedB) return updatedB - updatedA;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+  }
+
+  function historyPageData(scenes, page, pageSize) {
+    var size = Math.max(1, Number(pageSize) || 10);
+    var total = (scenes || []).length;
+    var maxPage = Math.max(0, Math.ceil(total / size) - 1);
+    var safePage = Math.max(0, Math.min(Number(page) || 0, maxPage));
+    var start = safePage * size;
+    return {
+      scenes: (scenes || []).slice(start, start + size),
+      page: safePage,
+      maxPage: maxPage,
+      start: total ? start + 1 : 0,
+      end: Math.min(start + size, total),
+      total: total
+    };
+  }
+
+  function centeredQueueStart(scenes, currentId, windowSize) {
+    var queue = scenes || [];
+    var size = Math.max(1, Number(windowSize) || 21);
+    var currentIndex = queue.findIndex(function (scene) { return String(scene.id) === String(currentId || ""); });
+    var maxStart = Math.max(0, queue.length - size);
+    if (currentIndex < 0) return maxStart;
+    return Math.max(0, Math.min(currentIndex - Math.floor(size / 2), maxStart));
+  }
+
+  function queueListWindow(scenes, currentId, requestedStart, windowSize, pageStep) {
+    var queue = scenes || [];
+    var size = Math.max(1, Number(windowSize) || 21);
+    var step = Math.max(1, Number(pageStep) || 10);
+    var maxStart = Math.max(0, queue.length - size);
+    var start = Math.max(0, Math.min(Math.trunc(Number(requestedStart) || 0), maxStart));
+    var currentIndex = queue.findIndex(function (scene) { return String(scene.id) === String(currentId || ""); });
+    var indexed = queue.map(function (scene, index) { return { scene: scene, position: index + 1 }; });
+    return {
+      entries: indexed.slice(start, start + size),
+      start: start,
+      end: Math.min(start + size, queue.length),
+      previousStart: Math.max(0, start - step),
+      nextStart: Math.min(maxStart, start + step),
+      currentPosition: currentIndex >= 0 ? currentIndex + 1 : 0,
+      total: queue.length,
+      pendingCount: queue.filter(function (scene) { return !isProcessedScene(scene); }).length,
+      processedCount: queue.filter(isProcessedScene).length,
+      canGoUp: start > 0,
+      canGoDown: start < maxStart
+    };
+  }
+
+  function queueSceneAfter(scenes, sceneId) {
+    var queue = scenes || [];
+    var currentIndex = queue.findIndex(function (scene) { return String(scene.id) === String(sceneId || ""); });
+    return currentIndex >= 0 && currentIndex + 1 < queue.length ? queue[currentIndex + 1] : null;
+  }
+
+  function queueWindowStartForScene(scenes, sceneId, currentStart, windowSize, pageStep) {
+    var queue = scenes || [];
+    var size = Math.max(1, Number(windowSize) || 21);
+    var step = Math.max(1, Number(pageStep) || 10);
+    var maxStart = Math.max(0, queue.length - size);
+    var start = Math.max(0, Math.min(Math.trunc(Number(currentStart) || 0), maxStart));
+    var sceneIndex = queue.findIndex(function (scene) { return String(scene.id) === String(sceneId || ""); });
+    if (sceneIndex < 0) return start;
+    if (sceneIndex < start) {
+      return Math.max(0, start - Math.ceil((start - sceneIndex) / step) * step);
+    }
+    if (sceneIndex >= start + size) {
+      return Math.min(maxStart, start + Math.ceil((sceneIndex - (start + size) + 1) / step) * step);
+    }
+    return start;
+  }
+
   function fetchReviewScenes(onProgress) {
-    var query = "query DescriptorReviewScenes($filter: FindFilterType) { findScenes(filter: $filter) { count scenes { id title custom_fields paths { stream screenshot } files { path basename duration } } } }";
+    var query = "query DescriptorReviewScenes($filter: FindFilterType) { findScenes(filter: $filter) { count scenes { id title updated_at custom_fields paths { stream screenshot preview } files { path basename duration } } } }";
     var page = 1;
     var perPage = 250;
     var all = [];
@@ -657,11 +859,17 @@
     return false;
   }
 
-  function updateDescriptorFields(scene, acts, endings, status) {
-    var mutation = "mutation SaveDescriptorReview($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id custom_fields } }";
+  // Shared assignment serialization. Review completion is deliberately separate.
+  function descriptorAssignmentFields(acts, endings) {
     var partial = {};
     partial[FIELD_ACTS] = JSON.stringify(uniq(acts));
     partial[FIELD_ENDINGS] = JSON.stringify(uniq(endings));
+    return partial;
+  }
+
+  function updateDescriptorFields(scene, acts, endings, status) {
+    var mutation = "mutation SaveDescriptorReview($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id custom_fields } }";
+    var partial = descriptorAssignmentFields(acts, endings);
     partial[FIELD_STATUS] = status;
     partial[FIELD_SOURCE] = "manual_review";
     return gql(mutation, { input: { id: String(scene.id), custom_fields: { partial: partial } } });
@@ -694,8 +902,8 @@
     };
   }
 
-  function openReview() {
-    window.location.assign(baseURL.replace(/\/?$/, "/") + REVIEW_ROUTE.replace(/^\//, ""));
+  function openReview(sceneId) {
+    window.location.assign(baseURL.replace(/\/?$/, "/") + REVIEW_ROUTE.replace(/^\//, "") + (/^\d+$/.test(String(sceneId || "")) ? "?scene=" + sceneId : ""));
   }
 
   function registerReviewPage() {
@@ -719,11 +927,11 @@
       var searchState = React.useState("");
       var search = searchState[0];
       var setSearch = searchState[1];
-      var available = uniq(props.values.concat(props.selected)).sort(function (a, b) {
-        return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
-      });
+      var sortMode = props.sortMode || "similar";
+      var available = uniq(props.values.concat(props.selected));
       var query = normalize(search);
-      var visible = available.filter(function (value) { return !query || normalize(value).indexOf(query) !== -1; });
+      var filtered = available.filter(function (value) { return !query || normalize(value).indexOf(query) !== -1; });
+      var visible = sortDescriptorValues(filtered, sortMode, [props.contextText, search].concat(props.selected).join(" "));
 
       function toggle(value) {
         props.onChange(props.selected.indexOf(value) === -1
@@ -744,7 +952,21 @@
       }
 
       return h("section", { className: "sat-descriptor-section " + props.className },
-        h("h3", null, props.title),
+        h("div", { className: "sat-descriptor-section-heading" },
+          h("h3", null, props.title),
+          h("label", { className: "sat-descriptor-sort" },
+            h("span", null, "Sort"),
+            h("select", {
+              value: sortMode,
+              "aria-label": "Sort " + props.title,
+              onChange: function (event) { if (props.onSortModeChange) props.onSortModeChange(event.target.value); }
+            },
+              h("option", { value: "similar" }, "Similar"),
+              h("option", { value: "alphabetical" }, "A-Z"),
+              h("option", { value: "reverse_alphabetical" }, "Z-A")
+            )
+          )
+        ),
         h("input", {
           className: "sat-descriptor-search",
           type: "search",
@@ -906,9 +1128,9 @@
 
     function KeybindPanel(props) {
       var categories = ["Playback", "Seeking", "Review"];
-      return h("section", { className: "sat-descriptor-keybind-panel", "aria-label": "Keyboard shortcut settings" },
+      return h("div", { className: "sat-descriptor-keybind-panel", "aria-label": "Keyboard shortcut settings" },
         h("div", { className: "sat-descriptor-keybind-header" },
-          h("h3", null, "Keyboard Shortcuts"),
+          h("span", null, KEYBIND_ACTIONS.length + " configurable actions"),
           h("button", {
             type: "button",
             className: "sat-descriptor-keybind-reset",
@@ -944,6 +1166,195 @@
       );
     }
 
+    function ChevronButton(props) {
+      return h("button", {
+        type: "button",
+        className: "sat-descriptor-chevron-button" + (props.wide ? " is-wide" : ""),
+        disabled: props.disabled,
+        title: props.title,
+        "aria-label": props.title,
+        onClick: props.onClick
+      }, h("span", { className: "sat-descriptor-chevron is-" + props.direction, "aria-hidden": "true" }));
+    }
+
+    function HistorySceneRow(props) {
+      var scene = props.scene;
+      var fields = scene.custom_fields || {};
+      var acts = Array.isArray(props.acts) ? props.acts : readList(fields, FIELD_ACTS);
+      var endings = Array.isArray(props.endings) ? props.endings : readList(fields, FIELD_ENDINGS);
+      var title = scene.title || scene.files && scene.files[0] && scene.files[0].basename || "Scene " + scene.id;
+      var screenshot = scene.paths && scene.paths.screenshot || "";
+      var notApplicable = String(fields[FIELD_STATUS] || "") === "not_applicable";
+      return h("button", {
+        type: "button",
+        className: "sat-descriptor-history-item" + (props.progress ? " is-progress" : "") + (props.editing ? " is-editing" : "") + (props.state ? " is-" + props.state : ""),
+        disabled: props.disabled,
+        "aria-current": props.progress ? "step" : undefined,
+        "data-scene-id": String(scene.id),
+        "data-queue-position": String(props.position),
+        "data-progress": props.progress ? "true" : "false",
+        "data-editing": props.editing ? "true" : "false",
+        title: props.title || "Load " + title + " in Descriptor Review",
+        onClick: props.onClick
+      },
+        screenshot ? h("img", { src: screenshot, alt: "", loading: "lazy" }) : h("span", { className: "sat-descriptor-history-placeholder", "aria-hidden": "true" }),
+        h("span", { className: "sat-descriptor-history-copy" },
+          h("span", { className: "sat-descriptor-history-meta" },
+            h("span", { className: "sat-descriptor-history-meta-left" },
+              h("span", { className: "sat-descriptor-history-position" }, "Queue " + props.position + " / " + props.total),
+              props.progress && h("span", { className: "sat-descriptor-history-progress-badge" }, "Progress")
+            ),
+            props.stateLabel && h("span", { className: "sat-descriptor-history-state" }, props.stateLabel)
+          ),
+          h("strong", null, title),
+          h("span", { className: "sat-descriptor-history-tags" },
+            acts.map(function (value) { return h("span", { key: "act:" + value, className: "sat-descriptor-history-tag is-act" }, value); }),
+            endings.map(function (value) { return h("span", { key: "ending:" + value, className: "sat-descriptor-history-tag is-ending" }, value); }),
+            !acts.length && !endings.length && h("span", { className: "sat-descriptor-history-tag is-empty" }, notApplicable ? "Not Applicable" : "No descriptors selected")
+          )
+        )
+      );
+    }
+
+    function HistoryPanel(props) {
+      var pageData = queueListWindow(props.scenes, props.progressScene && props.progressScene.id, props.windowStart, 21, 10);
+      var panelRef = React.useRef(null);
+      var listRef = React.useRef(null);
+
+      function centerEditingRow() {
+        var list = listRef.current;
+        if (!list) return;
+        var editingRow = list.querySelector('[data-editing="true"]');
+        if (!editingRow) return;
+        var listRect = list.getBoundingClientRect();
+        var rowRect = editingRow.getBoundingClientRect();
+        list.scrollTop = Math.max(0, list.scrollTop + rowRect.top - listRect.top - Math.max(0, (list.clientHeight - rowRect.height) / 2));
+      }
+
+      React.useLayoutEffect(function () {
+        var panel = panelRef.current;
+        var list = listRef.current;
+        if (!panel || !list) return undefined;
+        var controls = panel.closest(".sat-descriptor-controls");
+        var resizeFrame = 0;
+        var observer = null;
+        function resizeQueueList() {
+          resizeFrame = 0;
+          var downButton = panel.querySelector('[aria-label="Scroll down 10 scenes"]');
+          if (!downButton) return;
+          var visibleBottom = controls
+            ? Math.min(window.innerHeight, controls.getBoundingClientRect().bottom)
+            : window.innerHeight;
+          var available = Math.floor(visibleBottom - list.getBoundingClientRect().top - downButton.getBoundingClientRect().height - 6);
+          if (controls && available < 96) {
+            controls.scrollTop += 96 - available;
+            visibleBottom = Math.min(window.innerHeight, controls.getBoundingClientRect().bottom);
+            available = Math.floor(visibleBottom - list.getBoundingClientRect().top - downButton.getBoundingClientRect().height - 6);
+          }
+          list.style.height = Math.max(96, available) + "px";
+          centerEditingRow();
+        }
+        function scheduleResize() {
+          if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
+          resizeFrame = window.requestAnimationFrame(resizeQueueList);
+        }
+        resizeQueueList();
+        window.addEventListener("resize", scheduleResize);
+        if (controls) controls.addEventListener("scroll", scheduleResize, { passive: true });
+        if (typeof ResizeObserver === "function") {
+          observer = new ResizeObserver(scheduleResize);
+          observer.observe(panel);
+          if (controls) observer.observe(controls);
+        }
+        return function () {
+          if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
+          window.removeEventListener("resize", scheduleResize);
+          if (controls) controls.removeEventListener("scroll", scheduleResize);
+          if (observer) observer.disconnect();
+        };
+      }, []);
+
+      React.useLayoutEffect(function () {
+        var list = listRef.current;
+        if (!list) return undefined;
+        var frame = window.requestAnimationFrame(centerEditingRow);
+        return function () { window.cancelAnimationFrame(frame); };
+      }, [props.editingScene && props.editingScene.id, props.windowStart]);
+
+      return h("div", { ref: panelRef, className: "sat-descriptor-history-panel" },
+        h("div", { className: "sat-descriptor-history-summary" },
+          h("span", null, pageData.total ? pageData.start + 1 + "-" + pageData.end + " of " + pageData.total : "Queue empty"),
+          h("span", null, pageData.processedCount + " processed | " + pageData.pendingCount + " pending")
+        ),
+        h(ChevronButton, {
+          direction: "up",
+          wide: true,
+          disabled: !pageData.canGoUp,
+          title: "Scroll up 10 scenes",
+          onClick: function (event) { props.onWindowStartChange(pageData.previousStart, event.currentTarget); }
+        }),
+        h("div", { ref: listRef, className: "sat-descriptor-history-list is-queue" },
+          pageData.entries.map(function (item) {
+            var isProgress = Boolean(props.progressScene && String(item.scene.id) === String(props.progressScene.id));
+            var isEditing = Boolean(props.editingScene && String(item.scene.id) === String(props.editingScene.id));
+            var processed = isProcessedScene(item.scene);
+            return h(HistorySceneRow, {
+              key: item.scene.id,
+              scene: item.scene,
+              position: item.position,
+              total: pageData.total,
+              acts: isEditing ? props.editingActs : undefined,
+              endings: isEditing ? props.editingEndings : undefined,
+              progress: isProgress,
+              editing: isEditing,
+              state: processed ? "processed" : "pending",
+              stateLabel: isEditing ? "Editing" : processed ? "Processed" : "Pending",
+              disabled: isEditing,
+              title: isEditing
+                ? "This scene is currently selected for editing"
+                : isProgress && props.canReturn
+                  ? "Return to the overall progress scene"
+                  : processed ? "Load this processed scene in Descriptor Review" : "Load this pending scene in Descriptor Review",
+              onClick: isProgress && props.canReturn
+                ? props.onReturnScene
+                : processed ? function () { props.onLoadScene(item.scene); }
+                : function () { props.onLoadScene(item.scene); }
+            });
+          })
+        ),
+        h(ChevronButton, {
+          direction: "down",
+          wide: true,
+          disabled: !pageData.canGoDown,
+          title: "Scroll down 10 scenes",
+          onClick: function (event) { props.onWindowStartChange(pageData.nextStart, event.currentTarget); }
+        })
+      );
+    }
+
+    function SidebarUtilityPanel(props) {
+      var historyVisible = props.page === 1;
+      return h("section", { className: "sat-descriptor-utility-panel", "aria-label": historyVisible ? "Scene queue and history" : "Keyboard shortcut settings" },
+        h("div", { className: "sat-descriptor-utility-header" },
+          h(ChevronButton, { direction: "left", disabled: !historyVisible, title: "Show Keyboard Shortcuts", onClick: function () { props.onPageChange(0); } }),
+          h("h3", null, historyVisible ? "Scene Queue & History" : "Keyboard Shortcuts"),
+          h(ChevronButton, { direction: "right", disabled: historyVisible, title: "Show Scene Queue & History", onClick: function () { props.onPageChange(1); } })
+        ),
+        historyVisible ? h(HistoryPanel, {
+          scenes: props.queueScenes,
+          windowStart: props.queueWindowStart,
+          onWindowStartChange: props.onQueueWindowStartChange,
+          onLoadScene: props.onLoadScene,
+          progressScene: props.progressScene,
+          editingScene: props.editingScene,
+          editingActs: props.editingActs,
+          editingEndings: props.editingEndings,
+          canReturn: props.canReturn,
+          onReturnScene: props.onReturnScene
+        }) : h(KeybindPanel, props.keybindProps)
+      );
+    }
+
     function DescriptorReviewPage() {
       var queueState = React.useState(null);
       var scenes = queueState[0];
@@ -972,12 +1383,30 @@
       var historyState = React.useState([]);
       var history = historyState[0];
       var setHistory = historyState[1];
+      var previousScenesState = React.useState([]);
+      var previousScenes = previousScenesState[0];
+      var setPreviousScenes = previousScenesState[1];
+      var allQueueScenesState = React.useState([]);
+      var allQueueScenes = allQueueScenesState[0];
+      var setAllQueueScenes = allQueueScenesState[1];
+      var utilityPageState = React.useState(1);
+      var utilityPage = utilityPageState[0];
+      var setUtilityPage = utilityPageState[1];
+      var queueWindowStartState = React.useState(0);
+      var queueWindowStart = queueWindowStartState[0];
+      var setQueueWindowStart = queueWindowStartState[1];
+      var historyNavigationState = React.useState({ returnScene: null, returnIndex: 0, returnActs: [], returnEndings: [], activeSceneId: "", activeInserted: false });
+      var historyNavigation = historyNavigationState[0];
+      var setHistoryNavigation = historyNavigationState[1];
       var actsState = React.useState([]);
       var acts = actsState[0];
       var setActs = actsState[1];
       var endingsState = React.useState([]);
       var endings = endingsState[0];
       var setEndings = endingsState[1];
+      var descriptorSortModeState = React.useState("similar");
+      var descriptorSortMode = descriptorSortModeState[0];
+      var setDescriptorSortMode = descriptorSortModeState[1];
       var knownActsState = React.useState(function () {
         return uniq(canonicalValues(ACT_ALIASES).concat(loadDescriptorVocabulary().acts));
       });
@@ -1003,7 +1432,10 @@
       var playerSeek = React.useRef(null);
       var seekFeedbackTimer = React.useRef(null);
       var lastExplicitSeekFeedback = React.useRef(0);
+      var draftSelections = React.useRef({});
+      var queueScrollRestore = React.useRef(null);
       var current = scenes && scenes[index];
+      var progressScene = historyNavigation.returnScene || current;
 
       var showSeekFeedback = React.useCallback(function (message, explicit) {
         if (explicit) lastExplicitSeekFeedback.current = Date.now();
@@ -1028,12 +1460,14 @@
             var reviewStatus = String(scene.custom_fields && scene.custom_fields[FIELD_STATUS] || "");
             return reviewStatus !== "reviewed" && reviewStatus !== "not_applicable";
           });
-          var saved = loadState();
+          var requestedScene = new URLSearchParams(window.location.search).get("scene");
+          var saved = requestedScene ? { sceneId: requestedScene } : loadState();
           var savedIndex = pending.findIndex(function (scene) { return String(scene.id) === String(saved.sceneId || ""); });
           if (savedIndex < 0) savedIndex = Math.max(0, Math.min(Number(saved.index || 0), Math.max(0, pending.length - 1)));
           var libraryVocabulary = descriptorVocabularyFromScenes(allScenes);
           setKnownActs(function (existing) { return uniq(existing.concat(libraryVocabulary.acts)); });
           setKnownEndings(function (existing) { return uniq(existing.concat(libraryVocabulary.endings)); });
+          setAllQueueScenes(allScenes.slice());
           setTotalRule34(allScenes.length);
           setScenes(pending);
           setIndex(savedIndex);
@@ -1056,8 +1490,9 @@
           if (cancelled) return;
           setDetail(scene);
           var selection = currentSelection(scene);
-          setActs(selection.acts);
-          setEndings(selection.endings);
+          var draft = draftSelections.current[String(scene.id)];
+          setActs(draft ? draft.acts.slice() : selection.acts);
+          setEndings(draft ? draft.endings.slice() : selection.endings);
         }).catch(function (reason) {
           if (!cancelled) setError(String(reason && reason.message || reason));
         });
@@ -1065,9 +1500,16 @@
       }, [current && current.id]);
 
       React.useEffect(function () {
-        if (!current) return;
-        saveState({ index: index, sceneId: current.id, updatedAt: new Date().toISOString() });
-      }, [current && current.id, index]);
+        if (!progressScene) return;
+        var progressIndex = scenes
+          ? scenes.findIndex(function (scene) { return String(scene.id) === String(progressScene.id); })
+          : -1;
+        saveState({
+          index: progressIndex >= 0 ? progressIndex : index,
+          sceneId: progressScene.id,
+          updatedAt: new Date().toISOString()
+        });
+      }, [progressScene && progressScene.id, index, scenes && scenes.length]);
 
       React.useEffect(function () {
         saveDescriptorVocabulary({ acts: knownActs, endings: knownEndings });
@@ -1080,6 +1522,69 @@
       React.useEffect(function () {
         saveKeybinds(keybinds);
       }, [keybinds]);
+      React.useEffect(function () {
+        function changed(event) {
+          if (event.type === "storage" && event.key !== KEYBIND_STORAGE_KEY) return;
+          setKeybinds(loadKeybinds());
+        }
+        window.addEventListener("sat:descriptor-keybinds-changed", changed);
+        window.addEventListener("storage", changed);
+        return function () { window.removeEventListener("sat:descriptor-keybinds-changed", changed); window.removeEventListener("storage", changed); };
+      }, []);
+
+      React.useEffect(function () {
+        setQueueWindowStart(centeredQueueStart(allQueueScenes, progressScene && progressScene.id, 21));
+      }, [allQueueScenes.length, progressScene && progressScene.id]);
+
+      React.useLayoutEffect(function () {
+        var saved = queueScrollRestore.current;
+        if (!saved) return;
+        queueScrollRestore.current = null;
+        saved.parents.forEach(function (item) {
+          if (item.element && item.element.isConnected) item.element.scrollTop = item.scrollTop;
+        });
+        window.scrollTo(saved.windowX, saved.windowY);
+        if (saved.anchor && saved.anchor.isConnected) {
+          var primary = saved.parents[0] && saved.parents[0].element;
+          if (primary) primary.scrollTop += saved.anchor.getBoundingClientRect().top - saved.anchorTop;
+          if (saved.focusAnchor) {
+            try { saved.anchor.focus({ preventScroll: true }); } catch (ignore) { saved.anchor.focus(); }
+          }
+        }
+      }, [queueWindowStart]);
+
+      function navigateQueueWindow(nextStart, anchor, focusAnchor) {
+        if (!anchor || nextStart === queueWindowStart) return;
+        var parents = [];
+        var node = anchor.parentElement;
+        while (node && node !== document.body && node !== document.documentElement) {
+          if (node.scrollHeight > node.clientHeight + 1) parents.push({ element: node, scrollTop: node.scrollTop });
+          node = node.parentElement;
+        }
+        queueScrollRestore.current = {
+          parents: parents,
+          anchor: anchor,
+          anchorTop: anchor.getBoundingClientRect().top,
+          windowX: window.scrollX,
+          windowY: window.scrollY,
+          focusAnchor: focusAnchor !== false
+        };
+        setQueueWindowStart(nextStart);
+      }
+
+      function followEditingScene(scene) {
+        if (!scene || !allQueueScenes.length) return;
+        setQueueWindowStart(function (currentStart) {
+          return queueWindowStartForScene(allQueueScenes, scene.id, currentStart, 21, 10);
+        });
+      }
+
+      React.useLayoutEffect(function () {
+        if (!current || !allQueueScenes.length) return;
+        setQueueWindowStart(function (currentStart) {
+          return queueWindowStartForScene(allQueueScenes, current.id, currentStart, 21, 10);
+        });
+      }, [allQueueScenes.length, current && current.id]);
 
       var registerSeek = React.useCallback(function (setter) { playerSeek.current = setter; }, []);
       function seek(seconds) {
@@ -1090,11 +1595,94 @@
       function go(delta) {
         if (!scenes || !scenes.length || busy) return;
         setStatus("");
-        setIndex(Math.max(0, Math.min(index + delta, scenes.length - 1)));
+        var nextIndex = Math.max(0, Math.min(index + delta, scenes.length - 1));
+        followEditingScene(scenes[nextIndex]);
+        setIndex(nextIndex);
+      }
+
+      function goPrevious() {
+        if (!scenes || busy) return;
+        var navigation = previousNavigationState(scenes, index, previousScenes);
+        if (navigation.index === index && navigation.previousScenes.length === previousScenes.length) return;
+        setScenes(navigation.scenes);
+        followEditingScene(navigation.scenes[navigation.index]);
+        setIndex(navigation.index);
+        setPreviousScenes(navigation.previousScenes);
+        setStatus(navigation.reopened ? "Reopened the previously saved scene." : "");
+      }
+
+      function openQueueScene(scene) {
+        if (!scenes || busy || !scene) return;
+        if (current && String(scene.id) === String(current.id)) return;
+        if (historyNavigation.returnScene && String(scene.id) === String(historyNavigation.returnScene.id)) {
+          returnToCurrentScene();
+          return;
+        }
+        var nextScenes = scenes.slice();
+        var navigation = historyNavigation;
+        if (!navigation.returnScene && current) {
+          draftSelections.current[String(current.id)] = { acts: acts.slice(), endings: endings.slice() };
+          navigation = {
+            returnScene: current,
+            returnIndex: index,
+            returnActs: acts.slice(),
+            returnEndings: endings.slice(),
+            activeSceneId: "",
+            activeInserted: false
+          };
+        } else if (current) {
+          draftSelections.current[String(current.id)] = { acts: acts.slice(), endings: endings.slice() };
+        }
+        if (navigation.activeInserted && navigation.activeSceneId) {
+          nextScenes = nextScenes.filter(function (item) { return String(item.id) !== String(navigation.activeSceneId); });
+        }
+        var targetIndex = nextScenes.findIndex(function (item) { return String(item.id) === String(scene.id); });
+        var inserted = false;
+        if (targetIndex < 0) {
+          var returnIndex = navigation.returnScene
+            ? nextScenes.findIndex(function (item) { return String(item.id) === String(navigation.returnScene.id); })
+            : -1;
+          targetIndex = returnIndex >= 0 ? returnIndex : Math.max(0, Math.min(index, nextScenes.length));
+          nextScenes.splice(targetIndex, 0, scene);
+          inserted = true;
+        }
+        setScenes(nextScenes);
+        followEditingScene(scene);
+        setIndex(targetIndex);
+        setHistoryNavigation(Object.assign({}, navigation, { activeSceneId: String(scene.id), activeInserted: inserted }));
+        setStatus("Selected queue scene " + scene.id + " for editing.");
+      }
+
+      function returnToCurrentScene() {
+        if (!scenes || busy || !historyNavigation.returnScene) return;
+        var nextScenes = scenes.slice();
+        if (historyNavigation.activeInserted && historyNavigation.activeSceneId) {
+          nextScenes = nextScenes.filter(function (item) { return String(item.id) !== String(historyNavigation.activeSceneId); });
+        }
+        var targetIndex = nextScenes.findIndex(function (item) { return String(item.id) === String(historyNavigation.returnScene.id); });
+        if (targetIndex < 0) {
+          targetIndex = Math.max(0, Math.min(historyNavigation.returnIndex, nextScenes.length));
+          nextScenes.splice(targetIndex, 0, historyNavigation.returnScene);
+        }
+        draftSelections.current[String(historyNavigation.returnScene.id)] = {
+          acts: historyNavigation.returnActs.slice(),
+          endings: historyNavigation.returnEndings.slice()
+        };
+        setScenes(nextScenes);
+        followEditingScene(historyNavigation.returnScene);
+        setIndex(targetIndex);
+        setActs(historyNavigation.returnActs.slice());
+        setEndings(historyNavigation.returnEndings.slice());
+        setHistoryNavigation({ returnScene: null, returnIndex: 0, returnActs: [], returnEndings: [], activeSceneId: "", activeInserted: false });
+        setStatus("Returned to the current queue scene.");
       }
 
       React.useEffect(function () {
         function onKeyDown(event) {
+          if (isTextEntryTarget(event.target)) {
+            if (recordingAction) setRecordingAction("");
+            return;
+          }
           if (recordingAction) {
             event.preventDefault();
             event.stopPropagation();
@@ -1122,6 +1710,10 @@
           }
 
           var actionId = actionForEvent(event, keybinds);
+          var editable = isEditableTarget(event.target);
+          // While typing, only modifier-bound review actions may run; plain
+          // keys, digits, and text-editing combos (Ctrl+Z, Ctrl+Arrow) stay with the field.
+          if (editable && !allowedWhileTyping(actionId, event)) return;
           var player = document.querySelector(".sat-descriptor-player-host .VideoPlayer");
           var handled = false;
           if (actionId === "seek_step_increase" || actionId === "seek_step_decrease") {
@@ -1131,8 +1723,8 @@
             showSeekFeedback("Seek step: " + nextStep + "s", true);
             handled = true;
           } else if (actionId === "review_previous") {
-            go(-1);
-            handled = true;
+            goPrevious();
+            handled = Boolean(index > 0 || previousScenes.length);
           } else if (actionId === "review_skip") {
             go(1);
             handled = true;
@@ -1151,7 +1743,6 @@
             handled = applyReviewPlayerShortcut(event, player, { seekStep: preciseSeekStep, onFeedback: showSeekFeedback });
           }
           if (!handled) return;
-          var editable = event.target && (/INPUT|TEXTAREA|SELECT/.test(event.target.tagName) || event.target.isContentEditable);
           var reviewAction = actionId && actionId.indexOf("review_") === 0;
           if (!editable || event.ctrlKey || event.altKey || event.metaKey || reviewAction) {
             event.preventDefault();
@@ -1160,7 +1751,7 @@
         }
         window.addEventListener("keydown", onKeyDown, true);
         return function () { window.removeEventListener("keydown", onKeyDown, true); };
-      }, [acts, endings, busy, detail, history, index, keybinds, preciseSeekStep, recordingAction, scenes, showSeekFeedback]);
+      }, [acts, endings, busy, detail, history, index, keybinds, preciseSeekStep, previousScenes, recordingAction, scenes, showSeekFeedback]);
 
       React.useEffect(function () {
         if (!detail) return undefined;
@@ -1187,6 +1778,8 @@
 
       function saveCurrent(actValues, endingValues, reviewStatus) {
         if (!detail || busy) return;
+        var editingAwayFromProgress = Boolean(historyNavigation.returnScene && String(current.id) !== String(historyNavigation.returnScene.id));
+        var nextAbsoluteScene = editingAwayFromProgress ? queueSceneAfter(allQueueScenes, current.id) : null;
         var previous = {};
         [FIELD_ACTS, FIELD_ENDINGS, FIELD_STATUS, FIELD_SOURCE].forEach(function (key) {
           if (detail.custom_fields && Object.prototype.hasOwnProperty.call(detail.custom_fields, key)) previous[key] = detail.custom_fields[key];
@@ -1195,15 +1788,55 @@
         setStatus("Saving scene " + detail.id + "...");
         updateDescriptorFields(detail, actValues, endingValues, reviewStatus).then(function (data) {
           var savedFields = data && data.sceneUpdate && data.sceneUpdate.custom_fields || detail.custom_fields || {};
+          delete draftSelections.current[String(detail.id)];
           detail.custom_fields = savedFields;
           current.custom_fields = savedFields;
           announceDescriptorChange(detail.id, savedFields);
           setHistory(history.concat([{ sceneId: String(detail.id), scene: detail, queueScene: current, index: index, previous: previous }]));
+          setPreviousScenes(function (existing) {
+            return existing.filter(function (scene) { return String(scene.id) !== String(current.id); }).concat([current]);
+          });
+          setAllQueueScenes(function (existing) {
+            return existing.map(function (scene) {
+              return String(scene.id) === String(current.id)
+                ? Object.assign({}, scene, { custom_fields: savedFields, updated_at: new Date().toISOString() })
+                : scene;
+            });
+          });
           var nextScenes = scenes.slice();
           nextScenes.splice(index, 1);
-          setScenes(nextScenes);
-          setIndex(Math.max(0, Math.min(index, nextScenes.length - 1)));
-          setStatus("Saved scene " + detail.id + ".");
+          if (editingAwayFromProgress) {
+            var nextTarget = nextAbsoluteScene || historyNavigation.returnScene;
+            var returningToProgress = Boolean(nextTarget && String(nextTarget.id) === String(historyNavigation.returnScene.id));
+            var targetIndex = nextTarget
+              ? nextScenes.findIndex(function (scene) { return String(scene.id) === String(nextTarget.id); })
+              : -1;
+            var inserted = false;
+            if (nextTarget && targetIndex < 0) {
+              targetIndex = Math.max(0, Math.min(index, nextScenes.length));
+              nextScenes.splice(targetIndex, 0, nextTarget);
+              inserted = true;
+            }
+            setScenes(nextScenes);
+            followEditingScene(nextTarget);
+            setIndex(targetIndex >= 0 ? targetIndex : Math.max(0, Math.min(index, nextScenes.length - 1)));
+            if (returningToProgress || !nextTarget) {
+              setHistoryNavigation({ returnScene: null, returnIndex: 0, returnActs: [], returnEndings: [], activeSceneId: "", activeInserted: false });
+            } else {
+              setHistoryNavigation(Object.assign({}, historyNavigation, {
+                activeSceneId: String(nextTarget.id),
+                activeInserted: inserted
+              }));
+            }
+            setStatus("Saved scene " + detail.id + "." + (nextTarget ? " Editing next queue scene " + nextTarget.id + "." : " Reached the end of the queue."));
+          } else {
+            setHistoryNavigation({ returnScene: null, returnIndex: 0, returnActs: [], returnEndings: [], activeSceneId: "", activeInserted: false });
+            setScenes(nextScenes);
+            var nextIndex = Math.max(0, Math.min(index, nextScenes.length - 1));
+            followEditingScene(nextScenes[nextIndex]);
+            setIndex(nextIndex);
+            setStatus("Saved scene " + detail.id + ".");
+          }
         }).catch(function (reason) {
           setError(String(reason && reason.message || reason));
         }).then(function () { setBusy(false); });
@@ -1221,9 +1854,35 @@
           announceDescriptorChange(item.sceneId, restored);
           var restoreIndex = Math.max(0, Math.min(item.index, scenes.length));
           var nextScenes = scenes.slice();
-          nextScenes.splice(restoreIndex, 0, item.queueScene);
+          if (historyNavigation.returnScene && historyNavigation.activeInserted && historyNavigation.activeSceneId) {
+            nextScenes = nextScenes.filter(function (scene) { return String(scene.id) !== String(historyNavigation.activeSceneId); });
+            restoreIndex = Math.max(0, Math.min(item.index, nextScenes.length));
+          }
+          var existingIndex = nextScenes.findIndex(function (scene) { return String(scene.id) === String(item.sceneId); });
+          if (existingIndex >= 0) {
+            restoreIndex = existingIndex;
+            nextScenes[existingIndex] = item.queueScene;
+          } else {
+            nextScenes.splice(restoreIndex, 0, item.queueScene);
+          }
           setScenes(nextScenes);
           setIndex(restoreIndex);
+          setPreviousScenes(function (existing) {
+            return existing.filter(function (scene) { return String(scene.id) !== String(item.sceneId); });
+          });
+          setAllQueueScenes(function (existing) {
+            return existing.map(function (scene) {
+              return String(scene.id) === String(item.sceneId)
+                ? Object.assign({}, scene, { custom_fields: restored || {}, updated_at: new Date().toISOString() })
+                : scene;
+            });
+          });
+          if (historyNavigation.returnScene) {
+            setHistoryNavigation(Object.assign({}, historyNavigation, {
+              activeSceneId: String(item.sceneId),
+              activeInserted: isProcessedScene(Object.assign({}, item.queueScene, { custom_fields: restored || {} }))
+            }));
+          }
           setHistory(history.slice(0, -1));
           setStatus("Restored scene " + item.sceneId + ".");
         }).catch(function (reason) {
@@ -1233,24 +1892,64 @@
 
       var detected = detail ? parseFilenameDescriptors(sourceText(detail)) : { acts: [], endings: [] };
       var sceneTitle = detail && (detail.title || detail.files && detail.files[0] && detail.files[0].basename || "Scene " + detail.id);
-      return h("main", { className: ROOT_CLASS + " sat-descriptor-review-page" },
+      var queueWindow = queueListWindow(allQueueScenes, progressScene && progressScene.id, queueWindowStart, 21, 10);
+      function renderUtilityPanel() {
+        return h(SidebarUtilityPanel, {
+          page: utilityPage,
+          onPageChange: setUtilityPage,
+          queueScenes: allQueueScenes,
+          queueWindowStart: queueWindowStart,
+          onQueueWindowStartChange: navigateQueueWindow,
+          onLoadScene: openQueueScene,
+          progressScene: progressScene,
+          editingScene: current,
+          editingActs: acts,
+          editingEndings: endings,
+          canReturn: Boolean(historyNavigation.returnScene),
+          onReturnScene: returnToCurrentScene,
+          keybindProps: {
+            bindings: keybinds,
+            recordingAction: recordingAction,
+            onRecord: function (actionId) {
+              setRecordingAction(recordingAction === actionId ? "" : actionId);
+              setStatus(recordingAction === actionId ? "Shortcut change cancelled." : "Press a key combination for " + (keybindAction(actionId) || {}).label + ".");
+            },
+            onReset: function () {
+              setKeybinds(defaultKeybinds());
+              setRecordingAction("");
+              setStatus("Keyboard shortcuts restored to defaults.");
+            }
+          }
+        });
+      }
+      return h("main", { className: ROOT_CLASS + " sat-descriptor-review-page", "data-stash-vocabulary-preserve": "true" },
         h("header", { className: "sat-descriptor-header" },
           h("div", { className: "sat-descriptor-heading" },
             h("strong", null, "Scene Descriptor Review"),
-            scenes && h("span", { className: "sat-descriptor-progress" }, scenes.length ? (index + 1) + " / " + scenes.length + " pending (" + totalRule34 + " scanned)" : "Complete")
+            h("span", { className: "sat-descriptor-version", title: "Scene Auto-Tagger UI version" }, "v" + UI_VERSION)
           ),
-          h("button", { type: "button", className: "sat-descriptor-icon", title: "Close descriptor review", "aria-label": "Close descriptor review", onClick: function () { window.location.assign(baseURL.replace(/\/?$/, "/") + "scenes"); } }, "x")
+          h("div", { className: "sat-descriptor-header-actions" },
+            allQueueScenes.length > 0 && h("span", { className: "sat-descriptor-progress" },
+              (queueWindow.currentPosition
+                ? "Queue " + queueWindow.currentPosition + " / " + allQueueScenes.length + " | "
+                : "") +
+              queueWindow.pendingCount + " pending"
+            ),
+            h("button", { type: "button", className: "sat-descriptor-icon", title: "Close descriptor review", "aria-label": "Close descriptor review", onClick: function () { window.location.assign(baseURL.replace(/\/?$/, "/") + "scenes"); } }, "x")
+          )
         ),
         error && h("div", { className: "sat-descriptor-route-error" }, error),
         !scenes && !error && h("div", { className: "sat-descriptor-loading" }, loading),
         scenes && !scenes.length && h("div", { className: "sat-descriptor-complete" },
           h("strong", null, "No unreviewed Rule34 scenes remain."),
-          h("span", null, totalRule34 + " Rule34 scenes checked.")
+          h("span", null, totalRule34 + " Rule34 scenes checked."),
+          previousScenes.length > 0 && h("button", { type: "button", className: "sat-descriptor-action secondary", disabled: busy, title: "Reopen the previously saved scene without undoing it", onClick: goPrevious }, "Previous"),
+          h("div", { className: "sat-descriptor-complete-utility" }, renderUtilityPanel())
         ),
         scenes && scenes.length > 0 && h("div", { className: "sat-descriptor-body" },
           h("section", { className: "sat-descriptor-player-pane" },
             h("div", { className: "sat-descriptor-player-host" },
-              detail ? h(ReviewPlayer, { key: detail.id, scene: detail, sendSetTimestamp: registerSeek, onNext: function () { go(1); }, onPrevious: function () { go(-1); } }) : h("div", { className: "sat-descriptor-player-loading" }, "Loading scene..."),
+              detail ? h(ReviewPlayer, { key: detail.id, scene: detail, sendSetTimestamp: registerSeek, onNext: function () { go(1); }, onPrevious: goPrevious }) : h("div", { className: "sat-descriptor-player-loading" }, "Loading scene..."),
               seekFeedback && h("div", { key: seekFeedback.nonce, className: "sat-descriptor-seek-feedback", role: "status", "aria-live": "polite" }, seekFeedback.message)
             ),
             detail && h(SceneStoryboard, { key: detail.id, vttUrl: detail.paths && detail.paths.vtt || "", onSeek: seek }),
@@ -1263,28 +1962,16 @@
           ),
           h("aside", { className: "sat-descriptor-controls" },
             detail && Boolean(detected.acts.length || detected.endings.length) && h("div", { className: "sat-descriptor-detected" }, "Filename detected: " + detected.acts.concat(detected.endings).join(", ")),
-            detail && h(ChipEditor, { title: "Sex Acts & Positions", className: "sat-descriptor-acts", values: knownActs, selected: acts, onChange: setActs, onAddValue: function (value) { setKnownActs(function (existing) { return uniq(existing.concat([value])); }); } }),
-            detail && h(ChipEditor, { title: "Endings", className: "sat-descriptor-endings", values: knownEndings, selected: endings, onChange: setEndings, onAddValue: function (value) { setKnownEndings(function (existing) { return uniq(existing.concat([value])); }); } }),
+            detail && h(ChipEditor, { title: "Sex Acts & Positions", className: "sat-descriptor-acts", contextText: sourceText(detail), sortMode: descriptorSortMode, onSortModeChange: setDescriptorSortMode, values: knownActs, selected: acts, onChange: setActs, onAddValue: function (value) { setKnownActs(function (existing) { return uniq(existing.concat([value])); }); } }),
+            detail && h(ChipEditor, { title: "Endings", className: "sat-descriptor-endings", contextText: sourceText(detail), sortMode: descriptorSortMode, onSortModeChange: setDescriptorSortMode, values: knownEndings, selected: endings, onChange: setEndings, onAddValue: function (value) { setKnownEndings(function (existing) { return uniq(existing.concat([value])); }); } }),
             h("div", { className: "sat-descriptor-actions" },
-              h("button", { type: "button", className: "sat-descriptor-action secondary", disabled: busy || index <= 0, title: "Go to the previous scene without saving", onClick: function () { go(-1); } }, "Previous"),
+              h("button", { type: "button", className: "sat-descriptor-action secondary", disabled: busy || index <= 0 && !previousScenes.length, title: "Go to the previous scene without changing its saved metadata", onClick: goPrevious }, "Previous"),
               h("button", { type: "button", className: "sat-descriptor-action secondary", disabled: busy || index >= scenes.length - 1, title: "Leave this scene unchanged and continue", onClick: function () { go(1); } }, "Skip"),
               h("button", { type: "button", className: "sat-descriptor-action secondary", disabled: busy || !detail, title: "Mark this scene reviewed with no applicable descriptors", onClick: function () { saveCurrent([], [], "not_applicable"); } }, "Not Applicable"),
               h("button", { type: "button", className: "sat-descriptor-action secondary", disabled: busy || !history.length, title: "Restore the plugin-owned descriptor fields from the latest save", onClick: undoLast }, "Undo Last Save"),
-              h("button", { type: "button", className: "sat-descriptor-action primary", disabled: busy || !detail, title: "Save both descriptor categories and continue", onClick: function () { saveCurrent(acts, endings, "reviewed"); } }, "Save & Next")
+              h("button", { type: "button", className: "sat-descriptor-action primary", disabled: busy || !detail, title: "Save both descriptor categories and open the next scene in queue order", onClick: function () { saveCurrent(acts, endings, "reviewed"); } }, "Save & Next")
             ),
-            h(KeybindPanel, {
-              bindings: keybinds,
-              recordingAction: recordingAction,
-              onRecord: function (actionId) {
-                setRecordingAction(recordingAction === actionId ? "" : actionId);
-                setStatus(recordingAction === actionId ? "Shortcut change cancelled." : "Press a key combination for " + (keybindAction(actionId) || {}).label + ".");
-              },
-              onReset: function () {
-                setKeybinds(defaultKeybinds());
-                setRecordingAction("");
-                setStatus("Keyboard shortcuts restored to defaults.");
-              }
-            })
+            renderUtilityPanel()
           )
         ),
         h("div", { className: "sat-descriptor-status" + (error ? " sat-descriptor-error" : "") }, status)
@@ -1294,34 +1981,57 @@
     api.register.route(REVIEW_ROUTE, DescriptorReviewPage);
   }
 
-  function routeSupportsReview() {
-    return /(?:^|\/)scenes(?:\/\d+)?\/?$/.test(window.location.pathname);
-  }
+  function registerReviewNavigation() {
+    var api = window.PluginApi;
+    if (!api || !api.React || !api.patch || !api.patch.before) return false;
+    if (window.__satDescriptorReviewNavigationRegistered) return true;
+    window.__satDescriptorReviewNavigationRegistered = true;
 
-  function setupLauncher() {
-    var existing = document.querySelector("." + LAUNCH_CLASS);
-    if (!routeSupportsReview()) {
-      if (existing) existing.remove();
-      return;
+    var React = api.React;
+    var h = React.createElement;
+    var Icon = api.components && api.components.Icon;
+    var icons = api.libraries && api.libraries.FontAwesomeSolid || {};
+    var reviewIcon = icons.faListCheck || icons.faClipboardCheck || icons.faTags;
+    var reviewURL = baseURL.replace(/\/?$/, "/") + REVIEW_ROUTE.replace(/^\//, "");
+    var tooltip = "Open Descriptor Review to review Sex Acts & Positions and Endings one scene at a time";
+
+    function DescriptorReviewNavigationItem() {
+      return h("div", {
+        className: "nav-item col-4 col-sm-3 col-md-2 col-lg-auto sat-descriptor-review-nav",
+        "data-stash-vocabulary-preserve": "true"
+      }, h("a", {
+        href: reviewURL,
+        className: "minimal p-4 p-xl-2 d-flex d-xl-inline-block flex-column justify-content-between align-items-center sat-descriptor-review-nav-link",
+        title: tooltip,
+        "aria-label": "Descriptor Review. " + tooltip,
+        onClick: function (event) {
+          event.preventDefault();
+          openReview();
+        }
+      },
+      reviewIcon && Icon ? h(Icon, { icon: reviewIcon, className: "nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0" }) : null,
+      h("span", null, "Descriptor Review")));
     }
-    if (existing) return;
-    var button = el("button", LAUNCH_CLASS, "Descriptor Review");
-    button.type = "button";
-    button.title = "Review Sex Acts & Positions and Endings one scene at a time";
-    button.addEventListener("click", openReview);
-    document.body.appendChild(button);
+
+    api.patch.before("MainNavBar.MenuItems", function (props) {
+      return [{ children: h(React.Fragment, null, props.children, h(DescriptorReviewNavigationItem, { key: "sat-descriptor-review-navigation" })) }];
+    });
+    return true;
   }
 
   function start() {
     registerReviewPage();
-    setupLauncher();
-    if (window.PluginApi && PluginApi.Event && PluginApi.Event.addEventListener) {
-      PluginApi.Event.addEventListener("stash:location", function () { window.setTimeout(setupLauncher, 100); });
+    if (!registerReviewNavigation()) {
+      var attempts = 0;
+      var timer = window.setInterval(function () {
+        attempts += 1;
+        if (registerReviewNavigation() || attempts >= 40) window.clearInterval(timer);
+      }, 250);
     }
-    new MutationObserver(setupLauncher).observe(document.body, { childList: true, subtree: true });
   }
 
   window.SceneDescriptorReview = {
+    version: UI_VERSION,
     open: openReview,
     parse: parseFilenameDescriptors,
     parseStoryboardVtt: parseStoryboardVtt,
@@ -1336,11 +2046,68 @@
     clampSeekStep: clampSeekStep,
     eventToBinding: eventToBinding,
     actionForEvent: actionForEvent,
+    isTextEntryTarget: isTextEntryTarget,
+    sortDescriptorValues: sortDescriptorValues,
     assignKeybind: assignKeybind,
+    previousNavigationState: previousNavigationState,
+    processedSceneHistory: processedSceneHistory,
+    historyPageData: historyPageData,
+    centeredQueueStart: centeredQueueStart,
+    queueListWindow: queueListWindow,
+    queueSceneAfter: queueSceneAfter,
+    queueWindowStartForScene: queueWindowStartForScene,
     defaultKeybinds: defaultKeybinds,
+    loadKeybinds: loadKeybinds,
+    isEditableTarget: isEditableTarget,
+    allowedWhileTyping: allowedWhileTyping,
     keybindActions: KEYBIND_ACTIONS.slice(),
     vocabularyFromScenes: descriptorVocabularyFromScenes,
     fields: { acts: FIELD_ACTS, endings: FIELD_ENDINGS, status: FIELD_STATUS }
+  };
+  window.SceneDescriptorReview.reviewProvider = {
+    apiVersion: 1,
+    eligible: isRule34Scene,
+    processed: isProcessedScene,
+    snapshot: function (scenes) {
+      var eligible = (scenes || []).filter(isRule34Scene);
+      var pending = eligible.filter(function (scene) { return !isProcessedScene(scene); });
+      var state = loadState();
+      return { count: pending.length, sceneIds: pending.map(function (s) { return String(s.id); }),
+        eligibleCount: eligible.length, currentSceneId: String(state.sceneId || ""),
+        currentPosition: pending.findIndex(function (s) { return String(s.id) === String(state.sceneId); }) + 1 };
+    },
+    open: openReview
+  };
+  window.SceneDescriptorReview.shortcuts = {
+    apiVersion: 1,
+    list: function () {
+      var stored = JSON.parse(localStorage.getItem(KEYBIND_STORAGE_KEY) || "{}");
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) throw new Error("Invalid descriptor shortcut storage");
+      var bindings = loadKeybinds();
+      return KEYBIND_ACTIONS.map(function (a) { return { id: a.id, label: a.label, defaultBinding: a.defaultBinding, binding: bindings[a.id] }; });
+    },
+    set: function (id, binding) {
+      this.list();
+      if (!keybindAction(id)) throw new Error("Unknown descriptor action");
+      var assignment = assignKeybind(loadKeybinds(), id, binding);
+      localStorage.setItem(KEYBIND_STORAGE_KEY, JSON.stringify(assignment.keybinds));
+      window.dispatchEvent(new CustomEvent("sat:descriptor-keybinds-changed"));
+      return assignment;
+    },
+    reset: function (id) {
+      if (id) return this.set(id, keybindAction(id).defaultBinding);
+      this.list(); localStorage.setItem(KEYBIND_STORAGE_KEY, JSON.stringify(defaultKeybinds()));
+      window.dispatchEvent(new CustomEvent("sat:descriptor-keybinds-changed"));
+    }
+  };
+  window.SceneAutoTaggerReview = {
+    apiVersion: 1,
+    snapshot: function (scenes) {
+      var pending = (scenes || []).filter(function (s) {
+        return (s.tags || []).some(function (t) { return String(t.name).toLowerCase() === "needs review"; });
+      });
+      return { count: pending.length, sceneIds: pending.map(function (s) { return String(s.id); }) };
+    }
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();
