@@ -2,6 +2,19 @@ import fs from "fs";
 import vm from "vm";
 import assert from "assert";
 
+const uiSource = fs.readFileSync("./ui/scene-auto-tagger-learning.js", "utf8");
+assert.match(uiSource, /function findApplyButton\(dialog\)/, "browse teaching should tolerate compatible Stash apply controls");
+assert.match(uiSource, /function waitForDialogClose\(node, timeoutMs\)/, "browse teaching should wait for closed or hidden editors");
+assert.match(uiSource, /getAttribute\("aria-hidden"\)/, "hidden edit dialogs should count as closed");
+assert.match(uiSource, /showBrowseTeachError\(error\)/, "browse teaching failures should be visible");
+assert.ok(uiSource.includes('data-stash-vocabulary-preserve'), "teaching UI should preserve literal metadata values");
+assert.match(uiSource, /function positionBrowseEditButton\(teachButton, applyButton\)/, "browse teaching should anchor its independent control to Stash's Apply button");
+assert.ok(uiSource.includes("document.body.appendChild(teachButton)"), "browse teaching should render outside Stash's React-managed modal tree");
+assert.ok(!uiSource.includes("insertBefore(teachButton, applyButton)"), "browse teaching must not mutate Stash's managed modal footer");
+assert.match(uiSource, /function isSceneBrowsePath\(pathname\)/, "browse teaching should recognize scene-list routes through one helper");
+assert.ok(uiSource.includes('(?:^|\\/)scenes\\/?$'), "nested Franchise, Author, Character, Performer, and Gallery scene routes should be supported");
+assert.ok(!uiSource.includes('if (!/^\\/scenes\\/?$/.test(window.location.pathname))'), "browse teaching must not be limited to the top-level Scenes route");
+
 const src = fs
   .readFileSync("./scene-auto-tagger.js", "utf8")
   .replace(/\(function main\(\) \{[\s\S]*?\}\)\(\);\s*$/, "");
@@ -172,12 +185,50 @@ assert.throws(
   "a stale correction manager must not overwrite a newer revision"
 );
 
-const undone = api.undoLearnedCorrection({
-  eventId: saved.event.id,
-  expectedRevision: saved.revision
-}, runtime);
-assert.strictEqual(undone.revision, 2);
+// Applying a repair records an undoable history event with before/after state.
+assert.strictEqual(repairResult.revision, 2, "repairs are recorded in learned-correction history");
+const repairEvent = JSON.parse(pluginConfig.learnedCorrectionsV1).history.slice(-1)[0];
+assert.strictEqual(repairEvent.action, "repair");
+assert.strictEqual(repairEvent.scenes[0].before.studioId, "84");
+assert.strictEqual(repairEvent.scenes[0].after.studioId, "62");
+const configAfterRepair = clone(pluginConfig);
+
+// A scene whose Studio/Groups were edited after the repair is left alone by undo.
+wrongScene.groups.push({ group: { id: "103", name: "Manual Group" }, scene_index: null });
+const updatesBeforeSkippedUndo = mutations.filter(item => item.type === "sceneUpdate").length;
+const skippedUndo = api.undoLearnedCorrection({ expectedRevision: 2 }, runtime);
+assert.strictEqual(skippedUndo.undoneAction, "repair");
+assert.strictEqual(skippedUndo.restored, 0);
+assert.strictEqual(skippedUndo.skipped, 1);
+assert.strictEqual(mutations.filter(item => item.type === "sceneUpdate").length, updatesBeforeSkippedUndo, "an edited scene must not be overwritten");
+wrongScene.groups.pop();
+pluginConfig = clone(configAfterRepair);
+
+// Undo walks back through history: repair first, then the lesson.
+const undoneRepair = api.undoLearnedCorrection({ expectedRevision: 2 }, runtime);
+assert.strictEqual(undoneRepair.undoneAction, "repair");
+assert.strictEqual(undoneRepair.restored, 1);
+assert.strictEqual(undoneRepair.tagsKept, 0);
+assert.strictEqual(undoneRepair.revision, 3);
+const undoUpdate = mutations.filter(item => item.type === "sceneUpdate").slice(-1)[0];
+assert.strictEqual(undoUpdate.variables.input.studio_id, "84", "undo restores the original Studio");
+assert.ok(!Object.prototype.hasOwnProperty.call(undoUpdate.variables.input, "tag_ids"), "repair undo never writes Tags (identity policy forbids removal)");
+
+const undone = api.undoLearnedCorrection({ expectedRevision: 3 }, runtime);
+assert.strictEqual(undone.undoneAction, "learn");
+assert.strictEqual(undone.undoneEventId, saved.event.id);
+assert.strictEqual(undone.revision, 4);
 assert.strictEqual(JSON.parse(pluginConfig.learnedCorrectionsV1).rules[0].status, "disabled");
+
+assert.throws(
+  () => api.undoLearnedCorrection({ expectedRevision: 4 }, runtime),
+  /no lesson or repair/i,
+  "a second undo must not re-target an already undone event"
+);
+assert.throws(
+  () => api.undoLearnedCorrection({ eventId: saved.event.id, expectedRevision: 4 }, runtime),
+  /already been undone/i
+);
 
 pluginConfig = clone(savedConfig);
 const disabled = api.disableLearnedCorrection({

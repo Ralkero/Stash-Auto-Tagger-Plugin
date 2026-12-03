@@ -1,5 +1,90 @@
 # Stash Scene Auto-Tagger
 
+Scene assignment policy in 0.9.25: see [Identity policy](IDENTITY-POLICY.md).
+Only reviewed female identities with scene-specific title/filename evidence may
+be added automatically. Existing Tags are retained; unverified identities remain
+unresolved until reviewed. Older creation/marker settings documented below no
+longer authorize native scene Tag creation or marker assignment/removal.
+
+## v0.9.23: bounded distinct-tag evidence and local scene policy
+
+`character_identity_v1` accepts `kind: "tags", tagIds: ["1008"]` (1–50 unique
+exact IDs). `tagDetailSchema: 1` returns classification, its existing reason,
+and the exact bounded ID/name/ignore/parents evidence used by that read. Missing
+or oversized identities return unavailable. This is read-only, does not load
+learning/configuration or infer aliases, and does not redefine Characters.
+
+The shared `buildUpdateInput` scene writer now refuses to add exact Tag 1008
+when not already assigned (`SCENE_TAG_POLICY_BLOCKED_1008`). This is the user's
+explicit Overwatch Franchise exclusion, not an unknown-tag ban. It preserves
+existing assignments, unregistered Character names, Studios/Groups/Descriptors,
+and image behavior. Stash AI 0.11.0 separately audits and previews removal;
+only its authenticated full-plan UI approval authorizes cleanup. Pause manual
+Auto-Tagger and Variant family synchronization while executing that plan.
+Other non-character identities need their own recurrence/dependency review.
+
+## v0.9.22: Character classification explanations
+
+Additive read-only `detailSchema: 1` for `character_identity_v1`. The classifier
+and its taxonomy rules are unchanged. At most four unclassified assignments per
+scene include ID, name (120-character cap), nameTruncated and reason; the scene
+includes unclassifiedDetailsTruncated. Reasons: unregistered, ignored,
+conflicting-parents, other-parent, conflicting-rules, invalid-reference. These
+explain the existing unknown branch, not a suspected incorrect assignment.
+Malformed/oversized assignment sets have no per-tag detail; callers must not guess.
+No media data, writes, configuration initialization or taxonomy repair.
+Stash AI 0.10.1 validates and translates this projection while retaining support
+for 0.9.21 general counts. Existing Descriptor APIs change their release envelope
+only; previously bound previews fail stale checks rather than silently rebinding.
+
+Rebuild: `node scene-auto-tagger/build-ai-read.cjs`, then `--check` from the owner
+repository. The Stash AI integration/0.10.1 capture contains exact classifier parity
+tests and release-only patches relative to the preserved dirty before-image.
+
+## v0.9.21: bounded explicit Character identity
+
+Read-only operation `character_identity_v1`, kinds `capabilities` and `scenes`.
+Pass `sceneIds` (1–20 numeric IDs; duplicates deduplicated within that bound).
+One batched query reads IDs/timestamps and tag identity/parents, no media paths or
+descriptions. At most 100 assignments are classified per scene; larger sets stay
+unknown. Returns present/absent/unknown, recognized IDs, counts, evidence and
+completeness. Missing/deleted scenes are not empty scenes.
+
+Reuses existing pure `isCurrentCharacterTag`, direct parent-name normalization,
+builtin canonical registry and `NON_CHARACTER_TAG_NAMES`. This is deliberately
+an explicit subset: no rootless runtime guessing, learned rules, filename
+inference, recursive ancestry or invented root aliases. Ignored tags and
+conflicting categories/rules stay unknown. Nonempty absence requires every tag
+to be explicitly excluded; the global taxonomy is NOT complete. Existing
+Auto-Tagger task behavior and Library Health heuristics are unchanged.
+
+No config initialization, writes, review completion, learning, taxonomy scan or
+new task. `build-ai-read.cjs` embeds `character-identity-source.js` in the existing
+single-file runtime; run it then `--check`. Tests: `node --test validation/ai070.test.js`
+from the repository root. Stash AI 0.7.0 / catalog 6 consumes this API. The existing
+descriptor APIs are unchanged except their reported owner release version.
+
+## v0.9.20: bounded external descriptor assignments
+
+`descriptor_transaction_v1` exposes capabilities, canonical definition resolution,
+preview and apply to the paired Stash AI 0.4.0 integration. `descriptorAssignmentFields`
+is shared with the manual UI; generated UI rules and builtin vocabulary are checked
+by `node build-ai-read.cjs --check`. Manual Save/Undo behavior remains unchanged.
+
+External edits affect only the two descriptor assignment arrays, for one eligible
+Rule34 scene and at most 12 references. They preserve review status/source and
+learning. References are category-qualified names, never Stash tag IDs. Browser-only
+custom vocabulary can be read/preserved, not externally edited. No inference runs.
+
+Apply revalidates expected scene timestamp/fields and the exact owner preview,
+constructs its own narrow payload, and verifies readback. The owner VM is stateless:
+durable approval/idempotency and restart recovery belong to the existing companion
+journal, which dispatches an approved operation at most once and never retries an
+uncertain write. Direct privileged Stash calls are outside this approval boundary.
+Stash has no CAS; avoid simultaneous manual/AI editing and reload an already-open
+review tab before saving. No new config or task is required. See the companion's
+DESCRIPTOR-TRANSACTIONS.md for the full API/compensation/security contract.
+
 Embedded JavaScript plugin for Stash v0.30.1+ that tags selected scenes by:
 
 - franchise -> Studio
@@ -10,9 +95,9 @@ This release is safety-first. The core JS defaults to `dryRun: true`, dry-run pe
 
 ## Scene Descriptor Review
 
-Version `0.6.2` adds separate, custom-field-backed review and browsing surfaces for scene descriptors. It does not put sex acts, positions, or endings into Stash's Tags/Characters metadata.
+Version `0.9.16` adds separate, custom-field-backed review and browsing surfaces for scene descriptors. It does not put sex acts, positions, or endings into Stash's Tags/Characters metadata.
 
-Open a Scenes browse or player page and click **Descriptor Review**. The dedicated review page plays unreviewed Rule34 scenes one at a time with Stash's native scene player and provides independent multi-value controls for:
+Click **Descriptor Review** in Stash's main toolbar, immediately before **Tasks**. The dedicated review page plays unreviewed Rule34 scenes one at a time with Stash's native scene player and provides independent multi-value controls for:
 
 - **Sex Acts & Positions**
 - **Endings** such as `Loop`, `Creampie`, and `Swallow`
@@ -23,11 +108,17 @@ Stash's player shortcuts remain active throughout the review page after clicking
 
 The **Keyboard Shortcuts** panel below **Save & Next** is both a cheat sheet and a keybind editor for playback, seeking, and review actions. Click any displayed binding and press a replacement key or multi-key combination. `Delete` or `Backspace` clears the selected binding, `Escape` cancels capture, and **Reset Defaults** restores the complete default layout. Bindings persist in local storage across scenes and review sessions; assigning a combination already in use automatically clears its previous action so it cannot fire twice.
 
+The sidebar opens to **Scene Queue & History** by default. Use the left and right arrow buttons around its heading to swap between the queue and **Keyboard Shortcuts**. The queue follows Stash's deterministic scene scan order and prints an absolute `Queue X / Y` position on every row. It displays one continuous 21-scene window centered on the current scene when opened. The list receives its own scrollbar and automatically fills the exact vertical space remaining in the visible sidebar, keeping the lower arrow at the bottom of the screen without requiring outer-page scrolling. The selected Editing row is centered inside that list when loaded. The up and down arrows page by ten real scenes while preserving the sidebar position, arrow position, and focus. The current marker appears only when its actual queue position is inside the visible window, with no pinned copies or empty placeholder rows. The first and last windows remain filled, and navigation disables at the true queue boundaries. The top-right header reports the active scene's absolute queue position and the live pending total from saved scene statuses.
+
+Selecting a processed row reopens that scene without undoing its metadata or discarding the current pending scene. Selecting a pending row jumps directly to that queue entry. When a historical scene is open, the original current scene remains marked only at its true queue position and can be selected to return whenever it is inside the visible window. Unsaved act/position and ending selections are retained while browsing or jumping through the queue.
+
+Queue state uses two independent indicators. **Progress** marks the overall review checkpoint with a teal highlight, while **Editing** marks the scene loaded in the player with a gold highlight and right-side badge. Both indicators appear when the progress scene itself is being edited. **Save & Next** is global: after saving any selected scene, including an already processed historical entry, Editing advances to the next absolute scene in queue order while Progress remains unchanged. When Editing crosses the visible window edge, the queue automatically loads the adjacent page, recenters the selected row, and keeps the lower paging arrow visible without stealing keyboard focus. Closing and reopening Descriptor Review restores Progress rather than the temporary editing selection.
+
 Seek actions show a short fading overlay on the player. Keyboard seeks report their signed interval, percentage seeks report their target, and timeline, scrubber, or overview-frame jumps display the destination timestamp.
 
 Filename values are preselected from a controlled alias vocabulary. Press Enter in either search field to add a new value when the vocabulary does not contain it. **Save & Next** writes only these plugin-owned scene custom fields:
 
-New values immediately join the appropriate shared picker list, remain available on later scenes, and persist when Descriptor Review is reopened. The picker also learns values already saved on Rule34 scenes, so a descriptor only needs to be entered once. Adding a picker value by itself does not modify scene metadata; the current scene is still updated only by **Save & Next**.
+New values immediately join the appropriate shared picker list, remain available on later scenes, and persist when Descriptor Review is reopened. The picker also learns values already saved on Rule34 scenes, so a descriptor only needs to be entered once. Descriptor tags default to **Similar**, which prioritizes scene/search matches and keeps descriptors with shared words together; **A-Z** and **Z-A** are also available. The two visible sort selectors control one shared mode, so changing either one reorders both lists. Adding a picker value by itself does not modify scene metadata; the current scene is still updated only by **Save & Next**.
 
 ```text
 r34_sex_acts_positions
@@ -38,11 +129,13 @@ r34_scene_descriptor_source
 
 Values are stored as JSON arrays so every descriptor remains distinct. **Not Applicable** records a reviewed scene with empty descriptor arrays. **Undo Last Save** restores only fields owned by this feature, including removing a field when it did not exist before the save. Existing Studio, Groups, Tags/Characters, performers, variant custom fields, and all unrelated metadata are untouched.
 
+**Previous** uses a separate in-session navigation history. It can reopen scenes already processed with **Save & Next** without undoing their saved descriptor metadata, including after the pending queue reaches zero. **Undo Last Save** remains a separate metadata operation.
+
 The queue is limited to media paths under `Rule34`, excludes `_r34_*` holding folders, and omits scenes already marked `reviewed` or `not_applicable`. Closing the review window preserves its queue position in browser local storage.
 
 On the Scenes browsing page, reviewed scenes with saved descriptor values show a list-check icon and combined descriptor count in the same bottom metadata row as Stash's Tag/Character, Author, and variant counts. Hovering the indicator summarizes the saved values; clicking it opens a categorized list of every saved **Sex Acts & Positions** and **Endings** value. Empty and Not Applicable scenes do not show a badge.
 
-The main Stash toolbar includes **Descriptors** immediately after **Characters**. That page loads every distinct saved value with its scene count and supports live text search. Selecting a value keeps the descriptor index visible and loads matching scenes directly on the same page using Stash's server-side custom-field filtering and native scene cards. The results retain card hover previews, metadata indicators, direct scene navigation, and 40-scene pagination.
+The main Stash toolbar includes **Descriptors** immediately after **Characters**. That page loads every distinct saved value with its scene count and supports live text search. Clicking the main part of a descriptor row searches only that value. Hovering or focusing the row reveals a **+** control that adds the descriptor to the current search; combined searches require scenes to contain every selected descriptor. A visible **Clear** button resets the combined selection. The workspace expands to use wide displays, keeps the descriptor index in a bounded sidebar, and adds scene-card columns as room becomes available. Smaller screens retain the single-column layout. Results use Stash's server-side custom-field filtering and native scene cards, retaining card hover previews, metadata indicators, direct scene navigation, and 40-scene pagination.
 
 ## Installation
 
@@ -330,3 +423,15 @@ If an uncaught task-level error occurs, the bulk task emits a task-level `CSV_RO
 ## Rollback
 
 Use the `current_*` columns from the CSV rows to restore prior values with a manual `sceneUpdate` if needed. For auto-created Studios/Groups/Tags, check usage first and delete only when safe.
+# Stash AI cleanup integration — 0.9.24
+
+The scene writer now blocks **new** assignments of these exact, user-confirmed
+Franchise Tag IDs: 956 Stellar Blade, 957 Resident Evil, 989 Street Fighter,
+1008 Overwatch, 1029 League of Legends, 1066 Elden Ring, 1080 Dead or Alive.
+Existing assignments are not removed by this guard. Images are unaffected.
+`character_identity_v1` capabilities and distinct-tag reads advertise the guarded
+identity map in `sceneTagPolicy` schema 1; the Character classifier itself is unchanged.
+Stash AI still requires explicit classification decisions, current evidence, an exact
+frozen plan and separate user approval. Adding another identity requires a reviewed
+recurrence-policy update, not automatic promotion of unknown or name-matched Tags.
+

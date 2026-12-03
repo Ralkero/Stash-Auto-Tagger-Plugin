@@ -1,18 +1,26 @@
-.sat-descriptor-launch {
-  position: fixed;
-  right: 18px;
-  bottom: 76px;
-  z-index: 1035;
-  border: 1px solid #57b7a5;
-  border-radius: 6px;
-  background: #173f3a;
-  color: #f6fffd;
-  padding: 8px 12px;
-  font: 600 13px "Segoe UI", sans-serif;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+.sat-descriptor-review-nav {
+  order: 998;
 }
 
-.sat-descriptor-launch:hover { background: #21584f; }
+.stash-quick-tasks-nav {
+  order: 999;
+}
+
+.sat-descriptor-review-nav-link {
+  border: 1px solid #57b7a5;
+  border-radius: 4px;
+  background: #173f3a;
+  color: #f6fffd;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.sat-descriptor-review-nav-link:hover,
+.sat-descriptor-review-nav-link:focus {
+  background: #21584f;
+  color: #fff;
+  text-decoration: none;
+}
 
 .sat-descriptor-card-badge {
   align-items: center;
@@ -103,10 +111,12 @@
 }
 
 .sat-descriptor-browser {
+  box-sizing: border-box;
   color: #f1f3f4;
   margin: 0 auto;
-  max-width: 1180px;
-  padding: 24px clamp(16px, 3vw, 36px) 48px;
+  max-width: 2200px;
+  padding: clamp(20px, 2vw, 32px) clamp(18px, 2.5vw, 56px) 56px;
+  width: 100%;
 }
 
 .sat-descriptor-browser-header {
@@ -171,13 +181,13 @@
 
 .sat-descriptor-browser-workspace {
   display: grid;
-  gap: 20px;
-  grid-template-columns: minmax(260px, 310px) minmax(0, 1fr);
+  gap: clamp(20px, 2vw, 36px);
+  grid-template-columns: clamp(280px, 18vw, 380px) minmax(0, 1fr);
 }
 
 .sat-descriptor-browser-sidebar {
   align-self: start;
-  max-height: calc(100vh - 170px);
+  max-height: calc(100vh - 150px);
   overflow: auto;
   padding-right: 5px;
   position: sticky;
@@ -226,21 +236,39 @@
   border-radius: 4px;
   color: #f2f5f7;
   display: flex;
-  justify-content: space-between;
   min-height: 36px;
-  padding: 7px 9px;
-  text-align: left;
+  overflow: hidden;
   width: 100%;
 }
 
 .sat-descriptor-browser-value:hover,
-.sat-descriptor-browser-value:focus-visible {
+.sat-descriptor-browser-value:focus-within,
+.sat-descriptor-browser-value.is-selected {
   background: #273c3a;
   border-color: #57b7a5;
   outline: none;
 }
 
-.sat-descriptor-browser-value small {
+.sat-descriptor-browser-value-main {
+  align-items: center;
+  align-self: stretch;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 7px 9px;
+  text-align: left;
+}
+
+.sat-descriptor-browser-value-main:focus-visible {
+  outline: 2px solid rgba(87, 183, 165, 0.45);
+  outline-offset: -2px;
+}
+
+.sat-descriptor-browser-value-main small {
   background: #354147;
   border-radius: 4px;
   font-size: 11px;
@@ -248,6 +276,29 @@
   padding: 2px 6px;
   text-align: center;
 }
+
+.sat-descriptor-browser-value-add {
+  align-self: stretch;
+  background: #315a53;
+  border: 0;
+  border-left: 1px solid #57b7a5;
+  color: #f6fffd;
+  flex: 0 0 34px;
+  font-size: 20px;
+  font-weight: 700;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.sat-descriptor-browser-value:hover .sat-descriptor-browser-value-add,
+.sat-descriptor-browser-value:focus-within .sat-descriptor-browser-value-add {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sat-descriptor-browser-value-add:hover:not(:disabled) { background: #397267; }
+.sat-descriptor-browser-value-add:disabled { cursor: default; opacity: 0.65; }
 
 .sat-descriptor-browser-loading,
 .sat-descriptor-browser-empty,
@@ -287,6 +338,22 @@
 .sat-descriptor-browser-results-heading span {
   color: #aeb8bd;
   font-size: 12px;
+}
+
+.sat-descriptor-browser-selected-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0;
+}
+
+.sat-descriptor-browser-selected-values > span {
+  background: #24413d;
+  border: 1px solid #4e8e83;
+  border-radius: 999px;
+  color: #dff8f3;
+  font-size: 11px;
+  padding: 2px 7px;
 }
 
 .sat-descriptor-browser-results-heading button,
@@ -340,8 +407,8 @@
 
 .sat-descriptor-browser-scene-grid {
   display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: clamp(12px, 1vw, 18px);
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
 }
 
 .sat-descriptor-browser-scene-grid .scene-card {
@@ -448,6 +515,19 @@
 .sat-descriptor-heading { display: flex; align-items: baseline; gap: 14px; }
 .sat-descriptor-heading strong { font-size: 17px; }
 .sat-descriptor-progress { color: #aeb8bd; font-size: 13px; }
+
+.sat-descriptor-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sat-descriptor-version {
+  color: var(--text-muted, #aeb7c2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  margin-left: 8px;
+}
 
 .sat-descriptor-icon {
   width: 34px;
@@ -671,6 +751,34 @@
 .sat-descriptor-section { margin-bottom: 18px; }
 .sat-descriptor-section h3 { margin: 0 0 8px; font-size: 14px; }
 
+.sat-descriptor-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.sat-descriptor-section-heading h3 { margin: 0; }
+
+.sat-descriptor-sort {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #aeb7c2;
+  font-size: 11px;
+}
+
+.sat-descriptor-sort select {
+  height: 28px;
+  border: 1px solid #556168;
+  border-radius: 5px;
+  background: #171d20;
+  color: #edf2f4;
+  padding: 3px 24px 3px 7px;
+  font-size: 12px;
+}
+
 .sat-descriptor-search {
   width: 100%;
   height: 34px;
@@ -718,11 +826,68 @@
 .sat-descriptor-action.primary { border-color: #65cdb8; background: #216b5e; font-weight: 600; }
 .sat-descriptor-action:disabled { opacity: 0.45; }
 
-.sat-descriptor-keybind-panel {
+.sat-descriptor-utility-panel {
   margin-top: 18px;
   padding-top: 14px;
   border-top: 1px solid #3a4247;
 }
+
+.sat-descriptor-utility-header {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sat-descriptor-utility-header h3 {
+  margin: 0;
+  overflow: hidden;
+  color: #edf2f4;
+  font-size: 14px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sat-descriptor-chevron-button {
+  display: grid;
+  width: 30px;
+  height: 28px;
+  place-items: center;
+  border: 1px solid #59666d;
+  border-radius: 5px;
+  background: #252d31;
+  color: #e7ecee;
+}
+
+.sat-descriptor-chevron-button.is-wide {
+  width: 100%;
+  height: 25px;
+}
+
+.sat-descriptor-chevron-button:hover:not(:disabled),
+.sat-descriptor-chevron-button:focus-visible {
+  border-color: #65cdb8;
+  background: #303a3f;
+}
+
+.sat-descriptor-chevron-button:disabled { opacity: 0.32; }
+
+.sat-descriptor-chevron {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+}
+
+.sat-descriptor-chevron.is-left { transform: rotate(135deg); }
+.sat-descriptor-chevron.is-right { transform: rotate(-45deg); }
+.sat-descriptor-chevron.is-up { transform: rotate(-135deg); }
+.sat-descriptor-chevron.is-down { transform: rotate(45deg); }
+
+.sat-descriptor-keybind-panel { margin: 0; padding: 0; border: 0; }
 
 .sat-descriptor-keybind-header {
   display: flex;
@@ -732,11 +897,7 @@
   margin-bottom: 10px;
 }
 
-.sat-descriptor-keybind-header h3 {
-  margin: 0;
-  color: #edf2f4;
-  font-size: 14px;
-}
+.sat-descriptor-keybind-header > span { color: #8f9ba1; font-size: 11px; }
 
 .sat-descriptor-keybind-reset,
 .sat-descriptor-keybind-value {
@@ -829,6 +990,184 @@
   line-height: 1.4;
 }
 
+.sat-descriptor-history-panel { min-width: 0; }
+
+.sat-descriptor-history-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  color: #8f9ba1;
+  font-size: 10px;
+}
+
+.sat-descriptor-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0;
+}
+
+.sat-descriptor-history-list.is-queue {
+  height: min(56vh, 520px);
+  min-height: 96px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.sat-descriptor-history-item {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 66px;
+  min-height: 66px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-bottom-color: #323b40;
+  border-radius: 5px;
+  background: transparent;
+  padding: 3px;
+  color: #dce4e7;
+  text-align: left;
+}
+
+.sat-descriptor-history-item:hover,
+.sat-descriptor-history-item:focus-visible {
+  border-color: #65cdb8;
+  background: #252d31;
+}
+
+.sat-descriptor-history-item.is-processed { background: rgba(64, 84, 91, 0.13); }
+.sat-descriptor-history-item.is-pending { background: rgba(53, 92, 84, 0.1); }
+
+.sat-descriptor-history-item.is-progress {
+  border-color: #65cdb8;
+  background: #203734;
+}
+
+.sat-descriptor-history-item.is-editing {
+  border-color: #e0b44c;
+  background: #3a311d;
+}
+
+.sat-descriptor-history-item.is-progress.is-editing {
+  border-color: #65cdb8;
+  box-shadow: inset 0 0 0 2px #e0b44c;
+  background: #26372f;
+}
+
+.sat-descriptor-history-item.is-editing:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.sat-descriptor-history-item img,
+.sat-descriptor-history-placeholder {
+  display: block;
+  width: 82px;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
+  background: #0d1113;
+  object-fit: cover;
+}
+
+.sat-descriptor-history-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sat-descriptor-history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sat-descriptor-history-meta-left {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.sat-descriptor-history-position,
+.sat-descriptor-history-progress-badge,
+.sat-descriptor-history-state {
+  border: 1px solid #465159;
+  border-radius: 4px;
+  background: #171d20;
+  padding: 1px 5px;
+  color: #aeb9be;
+  font-size: 9px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.sat-descriptor-history-progress-badge,
+.sat-descriptor-history-item.is-progress .sat-descriptor-history-position {
+  border-color: #4c8f84;
+  background: #17302d;
+  color: #a9eadc;
+}
+
+.sat-descriptor-history-item.is-editing .sat-descriptor-history-state {
+  border-color: #9a7b2f;
+  background: #493b18;
+  color: #ffe49a;
+}
+
+.sat-descriptor-history-item.is-pending .sat-descriptor-history-state {
+  border-color: #4c756d;
+  color: #9bd3c8;
+}
+
+.sat-descriptor-history-copy strong {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sat-descriptor-history-tags {
+  display: flex;
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: 3px;
+  overflow: hidden;
+}
+
+.sat-descriptor-history-tags > * { flex: 0 0 auto; }
+
+.sat-descriptor-history-tag {
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid #4c6262;
+  border-radius: 4px;
+  background: #203635;
+  padding: 1px 4px;
+  color: #c9e9e3;
+  font-size: 9px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sat-descriptor-history-tag.is-ending { border-color: #675b45; background: #393225; color: #eadbbd; }
+.sat-descriptor-history-tag.is-empty { border-color: #4b555a; background: #272e32; color: #aeb9be; }
+
+.sat-descriptor-complete-utility {
+  width: min(420px, calc(100% - 28px));
+  text-align: left;
+}
+
 .sat-descriptor-status,
 .sat-descriptor-loading {
   min-height: 32px;
@@ -845,7 +1184,13 @@
 @media (max-width: 900px) {
   .sat-descriptor-body { grid-template-columns: 1fr; grid-template-rows: minmax(260px, 48vh) minmax(0, 1fr); }
   .sat-descriptor-controls { border-left: 0; border-top: 1px solid #3a4247; }
-  .sat-descriptor-launch { right: 10px; bottom: 66px; }
   .sat-descriptor-player-host { flex-basis: 390px; }
   .sat-descriptor-storyboard-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (hover: none) {
+  .sat-descriptor-browser-value-add {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }

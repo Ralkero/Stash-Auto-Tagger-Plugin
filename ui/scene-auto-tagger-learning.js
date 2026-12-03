@@ -87,6 +87,7 @@
     closeModal();
     var backdrop = el("div", "sat-modal-backdrop");
     backdrop.setAttribute("data-origin-path", window.location.pathname);
+    backdrop.setAttribute("data-stash-vocabulary-preserve", "true");
     var dialog = el("section", "sat-modal");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
@@ -379,11 +380,29 @@
       shell.body.appendChild(list);
       var actions = el("div", "sat-modal-actions");
       actions.appendChild(button("Close", "sat-button-secondary", closeModal));
-      var lastLearn = (result.history || []).slice().reverse().filter(function (event) { return event.action === "learn"; })[0];
-      if (lastLearn) {
-        actions.appendChild(button("Undo last lesson", "sat-button-secondary", function (event) {
+      // Latest lesson or repair that has not already been undone, so repeated
+      // clicks walk back through history.
+      var history = result.history || [];
+      var undoneIds = {};
+      history.forEach(function (event) { if (event && event.action === "undo" && event.undoneEventId) undoneIds[event.undoneEventId] = true; });
+      var lastUndoable = history.slice().reverse().filter(function (event) {
+        return event && (event.action === "learn" || event.action === "repair") && !undoneIds[event.id];
+      })[0];
+      if (lastUndoable) {
+        var undoLabel = lastUndoable.action === "repair"
+          ? "Undo last repair (" + ((lastUndoable.scenes || []).length) + " scenes)"
+          : "Undo last lesson";
+        actions.appendChild(button(undoLabel, "sat-button-secondary", function (event) {
           event.currentTarget.disabled = true;
-          runOperation("learn_undo", { eventId: lastLearn.id, expectedRevision: result.revision }).then(refresh).catch(function (error) { showError(shell, error); });
+          runOperation("learn_undo", { eventId: lastUndoable.id, expectedRevision: result.revision }).then(function (undone) {
+            if (undone && undone.undoneAction === "repair" && (undone.skipped || undone.tagsKept)) {
+              var notes = ["Restored Studio/Groups on " + (undone.restored || 0) + " scenes."];
+              if (undone.skipped) notes.push("Skipped " + undone.skipped + " edited after the repair.");
+              if (undone.tagsKept) notes.push("Kept " + undone.tagsKept + " added Tags (Tag removal is not permitted by the identity policy).");
+              window.alert(notes.join(" "));
+            }
+            refresh();
+          }).catch(function (error) { showError(shell, error); });
         }));
       }
       shell.body.appendChild(actions);
@@ -409,12 +428,17 @@
     return ids;
   }
 
+  function isSceneBrowsePath(pathname) {
+    return /(?:^|\/)scenes\/?$/.test(String(pathname || ""));
+  }
+
   function browseEditDialog() {
-    if (!/^\/scenes\/?$/.test(window.location.pathname)) return null;
-    var dialogs = document.querySelectorAll('.ModalComponent.modal.show[role="dialog"]');
-    for (var i = 0; i < dialogs.length; i++) {
+    if (!isSceneBrowsePath(window.location.pathname)) return null;
+    var dialogs = document.querySelectorAll('.ModalComponent.modal[role="dialog"], .modal[role="dialog"]');
+    for (var i = dialogs.length - 1; i >= 0; i--) {
+      if (dialogIsClosed(dialogs[i])) continue;
       var header = dialogs[i].querySelector(".modal-header");
-      if (header && /^Edit\s+\d+\s+Scenes?$/.test(String(header.textContent || "").trim())) return dialogs[i];
+      if (header && /^Edit(?:\s+\d+)?(?:\s+Selected)?\s+Scenes?$/i.test(String(header.textContent || "").trim())) return dialogs[i];
     }
     return null;
   }
@@ -427,11 +451,33 @@
     return null;
   }
 
-  function waitForRemoval(node, timeoutMs) {
+  function findApplyButton(dialog) {
+    if (!dialog) return null;
+    var exact = buttonWithText(dialog, "Apply");
+    if (exact && !exact.classList.contains(BROWSE_BUTTON_CLASS)) return exact;
+    var candidates = dialog.querySelectorAll('button.btn-primary, button[type="submit"], .modal-footer button');
+    var labels = { apply: true, save: true, update: true };
+    for (var i = 0; i < candidates.length; i++) {
+      if (candidates[i].classList.contains(BROWSE_BUTTON_CLASS)) continue;
+      var label = String(candidates[i].textContent || "").trim().toLowerCase();
+      if (labels[label]) return candidates[i];
+    }
+    return null;
+  }
+
+  function dialogIsClosed(node) {
+    if (!node || !node.isConnected || node.hidden) return true;
+    if (String(node.getAttribute("aria-hidden") || "").toLowerCase() === "true") return true;
+    if (node.classList.contains("modal") && !node.classList.contains("show")) return true;
+    var style = window.getComputedStyle ? window.getComputedStyle(node) : null;
+    return !!(style && (style.display === "none" || style.visibility === "hidden"));
+  }
+
+  function waitForDialogClose(node, timeoutMs) {
     return new Promise(function (resolve, reject) {
       var started = Date.now();
       function check() {
-        if (!node || !node.isConnected) return resolve();
+        if (dialogIsClosed(node)) return resolve();
         if (Date.now() - started >= timeoutMs) return reject(new Error("Stash did not finish applying the scene edit."));
         window.setTimeout(check, 100);
       }
@@ -439,46 +485,89 @@
     });
   }
 
+  function showBrowseTeachError(error) {
+    var shell = modalShell("Teach Auto-Tagger");
+    showError(shell, error);
+    var actions = el("div", "sat-modal-actions");
+    actions.appendChild(button("Close", "sat-button-secondary", closeModal));
+    shell.body.appendChild(actions);
+  }
+
   function applyAndTeachFromBrowse(event) {
     var teachButton = event.currentTarget;
-    var dialog = teachButton.closest && teachButton.closest('[role="dialog"]');
+    var dialog = browseEditDialog();
     var sceneId = teachButton.getAttribute("data-scene-id");
-    var applyButton = buttonWithText(dialog, "Apply");
-    if (!dialog || !sceneId || !applyButton) return;
+    var applyButton = findApplyButton(dialog);
+    if (!dialog || !sceneId || !applyButton) {
+      showBrowseTeachError(new Error("The scene editor changed before the action could run. Close it, reopen the scene editor, and try again."));
+      return;
+    }
+    if (applyButton.disabled) {
+      showBrowseTeachError(new Error("Stash's Apply button is disabled. Complete or correct the scene edit, then try again."));
+      return;
+    }
 
     teachButton.disabled = true;
     teachButton.textContent = "Applying...";
     applyButton.click();
-    waitForRemoval(dialog, 15000).then(function () {
-      window.setTimeout(function () { openTeachModalForScene(sceneId); }, 250);
+    waitForDialogClose(dialog, 20000).then(function () {
+      window.setTimeout(function () { openTeachModalForScene(sceneId); }, 100);
     }).catch(function (error) {
-      if (!teachButton.isConnected) return;
-      teachButton.disabled = false;
-      teachButton.textContent = "Apply & Teach Auto-Tagger";
-      teachButton.title = String(error && error.message || error);
+      if (teachButton.isConnected) {
+        teachButton.disabled = false;
+        teachButton.textContent = "Apply & Teach Auto-Tagger";
+        teachButton.title = String(error && error.message || error);
+      }
+      showBrowseTeachError(error);
     });
+  }
+
+  function positionBrowseEditButton(teachButton, applyButton) {
+    if (!teachButton || !applyButton || !applyButton.getBoundingClientRect) return;
+    var applyRect = applyButton.getBoundingClientRect();
+    var width = Math.max(210, teachButton.offsetWidth || 0);
+    var height = Math.max(34, Math.round(applyRect.height || 34));
+    var left = Math.round(applyRect.left - width - 8);
+    var top = Math.round(applyRect.top);
+    if (left < 8) {
+      left = Math.max(8, Math.round(applyRect.left));
+      top = Math.max(8, Math.round(applyRect.top - height - 8));
+    }
+    teachButton.style.left = left + "px";
+    teachButton.style.top = top + "px";
+    teachButton.style.minHeight = height + "px";
   }
 
   function setupBrowseEditButton() {
     var dialog = browseEditDialog();
-    if (!dialog) return;
+    var existing = document.querySelector("." + BROWSE_BUTTON_CLASS);
+    if (!dialog) {
+      if (existing) existing.remove();
+      return;
+    }
     var selectedIds = selectedBrowseSceneIds();
-    var existing = dialog.querySelector("." + BROWSE_BUTTON_CLASS);
     if (selectedIds.length !== 1) {
       if (existing) existing.remove();
       return;
     }
-    if (existing && existing.getAttribute("data-scene-id") === selectedIds[0]) return;
+    var applyButton = findApplyButton(dialog);
+    if (!applyButton) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing && existing.getAttribute("data-scene-id") === selectedIds[0]) {
+      positionBrowseEditButton(existing, applyButton);
+      return;
+    }
     if (existing) existing.remove();
 
-    var applyButton = buttonWithText(dialog, "Apply");
-    if (!applyButton || !applyButton.parentNode) return;
     var teachButton = el("button", BROWSE_BUTTON_CLASS + " ml-2 btn btn-secondary", "Apply & Teach Auto-Tagger");
     teachButton.type = "button";
     teachButton.setAttribute("data-scene-id", selectedIds[0]);
     teachButton.title = "Apply this scene edit, then preview lessons for the auto-tagger";
     teachButton.addEventListener("click", applyAndTeachFromBrowse);
-    applyButton.parentNode.insertBefore(teachButton, applyButton);
+    document.body.appendChild(teachButton);
+    positionBrowseEditButton(teachButton, applyButton);
   }
 
   function cleanupModalForRoute() {
@@ -503,6 +592,7 @@
     var token = ++requestToken;
     var panel = el("div", PANEL_CLASS);
     panel.setAttribute("data-scene-id", String(sceneId));
+    panel.setAttribute("data-stash-vocabulary-preserve", "true");
     var teach = button("Teach Auto-Tagger", "sat-button-primary", openTeachModal);
     teach.title = "Learn from this scene's corrected metadata";
     panel.appendChild(teach);
